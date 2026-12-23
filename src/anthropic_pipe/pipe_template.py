@@ -4,7 +4,7 @@ id: anthropic_new
 author: Podden (https://github.com/Podden/)
 github: https://github.com/Podden/openwebui_anthropic_api_manifold_pipe
 original_author: Balaxxe (Updated by nbellochi)
-version: 0.11.3
+version: 0.12.0
 license: MIT
 requirements: pydantic>=2.0.0, anthropic~=2.7, pillow-heif>=0.18.0
 environment_variables:
@@ -37,31 +37,36 @@ Supports:
 - Programmatic Tool Calling (tools callable from code execution)
 - Server-side fallback on safety refusals
 
-Changelog (older versions: CHANGELOG.md in the repository):
-v0.11.3
-- Images a local tool returns as base64 data URIs reach the model. OpenWebUI moves them out of the tool result before the pipe sees it ("[image]" on 0.12 and 0.13, "Image file read successfully." on older versions), so Claude got the placeholder only. They now go into the tool result as image blocks; the chat shows them as before. A tool called from code execution (programmatic tool calling) keeps the text, the API takes no images there (#61, reported by @SPI-git-devel).
-- LEGACY_CHAT_MIGRATION includes chats made through workspace models (Workspace > Models) whose base model is one of the pipe's models. OpenWebUI stores the workspace model's id on those messages, so the migration found 0 chats there. If a dry run already wrote `anthropic_pipe_legacy_migration_<id>.dryrun.json` to OpenWebUI's data directory, delete it to run it again (#60, reported by @MarshalX).
+Changelog (older versions: README.md in the repository):
+v0.12.0 (OpenWebUI 0.14.3; 0.13 keeps working)
+- Claude Opus 5.6 and Sonnet 5.6: model data, prices, advisor pairs and refusal fallbacks. Both reject a request whose system prompt, tools or older messages changed since a thinking block was signed; the pipe tells the API to drop such blocks instead. Neither accepts a forced tool: with the Web Search button on, Claude decides itself whether to search. With thinking off they run at effort low.
+- New valve NEWEST_MODELS (off by default): adds one entry each for the newest Opus, Sonnet, Haiku and Fable. Icon, filters, access and position are set once and stay when a new model comes out. Behaviour and price change with the model behind the entry.
+- New toggle filter "Anthropic Effort": pick the effort level from the chat input. It turns thinking on.
+- THINKING_DISPLAY has a new option "titles": short titles of the thinking steps as status line.
+- Chats with an attached file keep their prompt cache from the second message on. OpenWebUI 0.14 removes its file list from the text it reports, so the pipe moved the list and the cached prefix changed.
+- Open Terminal: commands may run as long as their own `wait` allows (300 s by default) instead of being cut after TOOL_CALL_TIMEOUT. Background commands on OpenWebUI 0.14 are reported once, not twice. ask_user, delegate_task and run_program have no pipe timeout.
+- Tools: OpenWebUI 0.14's new builtin tools are known to tool search, wrong arguments to a builtin return OpenWebUI's error text, and a tool the admin switched off for a model can no longer be reached through the fallback.
+- The Web Search button forces a search again when thinking is off (Opus 5, Sonnet 5, Haiku 5.5). With thinking on, and on models that reject a forced tool (Opus 5.5 / 5.6, Sonnet 5.5 / 5.6, Fable and Mythos 5.1 / 5.2), Claude decides itself.
+- Files API mode (toggle or USE_FILES_API) uploads every attached file, not only those with "Use Full Document", and keeps the upload in its message on later turns. No more 400 when OpenWebUI adds its skills list; a failed upload shows a notification. With the USE_FILES_API valve the file's text no longer goes out as well: Claude reads the file in its container.
+- Attached files are only read if the user may read them, by OpenWebUI's own rule (owner, admin, or shared with the user). Until now a file id from the client was enough. A refused file is left out and the user is told.
+- Security: a code execution container is only reused by the user and API key it was started for, for 29 days. The marker in the chat is signed with WEBUI_SECRET_KEY; before, a cloned chat led into the container of the original author. Running chats start one new container; without WEBUI_SECRET_KEY every turn does.
+- Several tool calls one after the other in one code execution script work. Before, the same request was repeated until MAX_TOOL_CALLS.
+- Later turns keep a script whose calls finished one after the other, with its results. OpenWebUI dropped it from the history.
+- After an update or restart the pipe loads the model data with the first message. Before, programmatic tool calling stayed off until somebody opened the model list.
+- Fixed a 400 ("tool_use ids were found without tool_result blocks") when Claude called a tool from code execution while a web search ran in the same answer.
+- Sonnet 5.5 and Haiku 5.5 sometimes put all tool arguments under one extra `params` key. The pipe unwraps them, so the call no longer fails and costs another round.
+- Audio and video attachments reach Claude as their stored transcript, or as a clear note if there is none.
+- The pipe waits about 1, 2 and 4 seconds between its own retries when Anthropic is overloaded or the connection fails; before, they followed each other without a pause.
+- An unknown stop reason ends the answer and keeps its text. A retry after a broken stream keeps the text of earlier rounds.
+- LEGACY_CHAT_MIGRATION is skipped on OpenWebUI below 0.12.2: version 0.11.0 replaces the whole chat when the pipe writes it back.
 
-v0.11.2
-- WEB_SEARCH now means: Anthropic web search replaces OpenWebUI's search_web / fetch_url. While web_search / web_fetch go out, OpenWebUI's two tools are dropped from the request. New valve CODE_EXECUTION (on by default) does the same for the Code Interpreter button: it turns on Anthropic code execution instead of OpenWebUI's execute_code, and the pyodide note OpenWebUI appends to the system prompt for its tool is removed.
-- The Web Search and Code Interpreter buttons work without the Companion Filter: the pipe reads them itself. The filter is only needed with function calling set to "legacy".
-- The model's Builtin Tools switches apply: with Web Search off the model gets neither web_search nor web_fetch (even with WEB_SEARCH on or the web search toggle), with Code Interpreter off no code execution on request. Files API uploads and programmatic tool calling still turn code execution on, they need it.
-- A chat started with another model can carry its calls to search_web or OpenWebUI's call_tool. Claude copied them, got "not available ... not configured" and answered without searching. A call to a replaced tool now gets "Use the 'web_search' tool instead" (only when that tool is in the request), a call_tool the request does not offer says to call tools by name.
+v0.11.7
+- New valve MODEL_FILTER: narrows the model list the pipe shows in OpenWebUI. Comma-separated ids or patterns (* ? [), case-insensitive; a leading ! hides matches, e.g. `!claude-*-4-*, !claude-opus-5` keeps every model except the 4.x generation and Opus 5. Applies to ENABLED_MODELS too; empty shows all models as before. A hidden model is gone from OpenWebUI as a whole: an old chat on it continues with another model without a notice (OpenWebUI 0.14.3), and the API answers "Model not found", until it is listed again.
 
-v0.11.1
-- Claude Fable 5.2 and Mythos 5.2: model data, prices ($8 / $40 per MTok, fast mode $16 / $80) and fast mode, which needs no beta header there. Thinking cannot be switched off on them; with the thinking toggle off the pipe sends effort `low`, as on Opus 5.5.
-- Advisor pairs follow Anthropic's current table: Fable 5.2 can advise every model, a Fable 5.2 chat model takes only Fable / Mythos 5.2, Opus 5.5 gets an advisor (the tool was skipped there before), and Sonnet 4.6 / 5 / 5.5, Haiku 5.5 and Opus 4.6 are selectable advisors. An invalid pair still falls back to the strongest valid advisor.
-- New valve ENABLE_MESSAGE_THREADS (beta, off by default): inside a tool loop the pipe sends only the new tool results instead of the whole conversation on every request, so requests get smaller. Measured with about 25k tokens of context it is not faster, and after a web search the next request writes the search result to the cache again (an API-side miss, reported to Anthropic), so it stays off unless your loops are long and search-free. Anthropic holds the conversation in memory for up to an hour (not eligible for zero data retention). Not used together with compaction; any thread error falls back to full requests.
-- OpenWebUI 0.13 puts the skill list, memories and attached knowledge after the user's message as hidden tool results. The pipe took that tool result for the user's message: retrieved file context (RAG) ended up inside the cached prefix, so every follow-up in a chat with files re-wrote the conversation instead of reading it from the prompt cache, and a newly attached full-context file was placed on the tool result. Both now go by the message the user wrote. OpenWebUI 0.12 behaves as before.
-- OpenWebUI 0.13: Tool Call Labels show on the pipe's tool calls, and the label and approval fields OpenWebUI adds to tool schemas no longer reach the tool. Tool permission mode "Auto" is honoured: a tool runs unasked only when the model marks the call as needing no approval, otherwise the pipe asks.
-- The chat migration from 0.11.0 (LEGACY_CHAT_MIGRATION) stopped with an error on OpenWebUI 0.12.4 and newer, which renamed a database call; neither the dry run nor `on` did anything there. It runs again; chatting was not affected.
-- OpenWebUI 0.13.1 Tool Search: `call_tool` now takes a batch (`calls`: list of tool_name + params). The pipe only knew the single-call form, so every deferred tool failed with "call_tool requires tool_name and params". The calls run in order; each shows as its own tool with its own result and card, as in OpenWebUI's own loop, while the API gets one call with one combined result, so the replay and the prompt cache are unchanged. OpenWebUI 0.13.0 and older keep the single-call form.
-- Tool Rich UI (HTML cards such as a weather widget) shows again in chats with output items: the embeds and files a tool returns now sit on its result item, as OpenWebUI's own connections store them. Since 0.11.0 they were dropped there.
-- OpenWebUI Tool Search: the call shows as the tool it ran (e.g. get_weather) instead of a hidden call_tool, like OpenWebUI's own loop; the replay still sends the API's call_tool.
-- Tool calls carry started_at / ended_at / duration. OpenWebUI's Stop handling uses them to tell "outcome unknown" from "not executed", its analytics show the time.
-- Without the token display (SHOW_TOKEN_COUNT `Off`) a turn ends without the "✅ Response Complete" line, like OpenWebUI's own connections. OpenWebUI's own finished statuses (e.g. retrieved sources), notices and a web search's source list stay visible.
-- Number valves show as sliders on OpenWebUI 0.12.5+ (thinking budget, max uses, retries).
-- Cache diagnostics goes out without its beta header (generally available). Requirement raised to `anthropic~=2.7`; OpenWebUI installs it when it loads the pipe.
+v0.11.6
+- Files OpenWebUI puts into the prompt whole are cached: those chosen with "Use Full Document" as before, and now also those under OpenWebUI's full-text threshold (Admin > Documents > Full Text Threshold), recognised from the sources OpenWebUI reports. They were re-sent uncached on every turn.
+- With "Always use full context" (Admin > Documents) on, each attached file goes as its stored text in one cached block instead of all its chunks uncached on every turn. PDFs stay text there: native upload is still the "Use Full Document" click, so a long book does not hit the API's 100-page limit for native PDFs.
+- A file keeps the form of its first turn (native PDF or text) for the whole chat. Switching USE_PDF_NATIVE_UPLOAD mid-chat sent a "Use Full Document" PDF twice, as document and as text.
 
 """
 
@@ -71,13 +76,17 @@ import base64
 import traceback
 import inspect
 import hashlib
+import hmac
+import fnmatch
 from datetime import datetime
+from types import SimpleNamespace
 from collections.abc import Awaitable
 import asyncio
 import contextvars
 import html
 import json
 import logging
+import random
 import time
 from dataclasses import dataclass, field
 from urllib.parse import quote, unquote
@@ -149,8 +158,14 @@ PATTERN_EMPTY_CONTEXT = re.compile(r"<context>\s*</context>", flags=re.DOTALL)
 # Pattern to find remaining source tags (for checking if all were removed)
 PATTERN_SOURCE_TAGS = re.compile(r"<source[^>]*>.*?</source>", flags=re.DOTALL)
 
-# RAG message detection: matches "### Task:...<context>...</context>" blocks
-PATTERN_RAG_MESSAGE = re.compile(r"### Task:.*?<context>.*?</context>", re.DOTALL)
+# RAG template fallback, for requests without the metadata signal (see
+# _split_rag_into_trailing_block). OpenWebUI's default template opened with
+# "### Task:" up to 0.13.4; 0.13.5 opens with the sentence below, which itself
+# mentions <context> once before the real one.
+PATTERN_RAG_MESSAGE = re.compile(
+    r"(?:### Task:|Answer the user's message using the sources inside <context>).*?<context>.*?</context>",
+    re.DOTALL,
+)
 
 # Pattern to strip OpenWebUI <details type="tool_calls"> blocks from conversation history.
 # These are UI-rendering artifacts that cause Claude 4.6 models to pattern-match and
@@ -268,36 +283,64 @@ ANTHROPIC_SERVER_TOOL_NAMES = [
     "computer",
 ]
 
+# Seeds the TOOL_SEARCH_EXCLUDE_TOOLS default and its options. Builtins newer
+# than this list are recognised at runtime by their tool_id (request/tools.py);
+# `python helpers/owui_builtin_tool_names.py` prints the checkout's set, and
+# test_builtin_tool_names fails when this list falls behind it.
 OPENWEBUI_BUILTIN_TOOL_NAMES = [
     "add_memory", "ask_user", "calculate_timestamp", "create_automation",
-    "create_calendar_event", "create_tasks", "delegate_task",
+    "create_calendar_event", "create_tasks", "create_tool", "delegate_task",
     "delete_automation", "delete_calendar_event", "delete_memory",
     "edit_image", "execute_code", "fetch_url", "generate_image",
-    "get_current_timestamp", "grep_chat_files", "grep_knowledge_files",
+    "generate_video", "get_current_timestamp", "grep_chat_files",
+    "grep_knowledge_files", "grep_skill_files",
     "list_automations", "list_chat_files", "list_knowledge",
     "list_knowledge_bases", "list_memories", "list_memory_paths",
     "notify", "query_chat_files", "query_knowledge_bases",
-    "query_knowledge_files", "read_memory_path", "replace_memory_content",
-    "replace_note_content", "search_calendar_events",
+    "query_knowledge_files", "read_memory_path", "render_visualization",
+    "replace_memory_content", "replace_note_content", "search_calendar_events",
     "search_channel_messages", "search_channels", "search_chats",
     "search_knowledge_bases", "search_knowledge_files", "search_memories",
-    "search_notes", "search_web", "timer", "toggle_automation",
+    "search_notes", "search_users", "search_web", "send_message", "timer",
+    "toggle_automation",
     "update_automation", "update_calendar_event", "update_memory",
     "update_task", "view_channel_message", "view_channel_thread",
     "view_chat", "view_file", "view_knowledge_file", "view_note",
     "view_skill", "read_skill_file", "create_skill", "update_skill_files",
     "write_note",
+    # OpenWebUI 0.14
+    "list_calendars", "manage_artifact", "manage_automation",
+    "manage_calendar_event", "manage_canvas", "manage_model", "manage_note",
+    "manage_task", "manage_tool", "run_program", "search_artifacts",
+    "search_canvases", "search_tasks", "write_todos",
     # Open Terminal / kb tools
     "kb_exec",
     "display_file", "get_process_status", "glob_search", "grep_search",
     "kill_process", "list_files", "list_processes", "read_file",
     "replace_file_content", "run_command", "send_process_input",
-    "write_file",
+    "write_file", "match_files", "search_files", "read_user_terminal",
+    "send_user_terminal_input",
 ]
 
-DEFAULT_TOOL_SEARCH_EXCLUDE_TOOLS = (
-    ANTHROPIC_SERVER_TOOL_NAMES + OPENWEBUI_BUILTIN_TOOL_NAMES
-)
+# About 5,000 characters of definition each: tool search may defer them unless the user adds them here.
+OPENWEBUI_DEFERRABLE_BUILTIN_TOOL_NAMES = frozenset({"manage_artifact", "manage_canvas"})
+
+DEFAULT_TOOL_SEARCH_EXCLUDE_TOOLS = ANTHROPIC_SERVER_TOOL_NAMES + [
+    n for n in OPENWEBUI_BUILTIN_TOOL_NAMES if n not in OPENWEBUI_DEFERRABLE_BUILTIN_TOOL_NAMES
+]
+
+# Listed since v0.11.4 or later. A TOOL_SEARCH_EXCLUDE_TOOLS value a user saved before
+# cannot contain them, so they stay loaded whatever the stored list says.
+# ponytail: removing one of these from the valve does not defer it; names added
+# in later versions go here too, a version-stamped valve if opt-out is needed.
+OPENWEBUI_BUILTIN_TOOL_NAMES_SINCE_0_11_4 = frozenset({
+    "create_tool", "generate_video", "grep_skill_files", "render_visualization",
+    "search_users", "send_message", "match_files", "search_files",
+    "read_user_terminal", "send_user_terminal_input",
+    "list_calendars", "manage_automation", "manage_calendar_event",
+    "manage_model", "manage_note", "manage_task", "manage_tool", "run_program",
+    "search_artifacts", "search_canvases", "search_tasks", "write_todos",
+})
 
 # OpenWebUI >= 0.12 Tool Search (open_webui/utils/tool_search.py): its
 # search tool, its `call_tool` dispatcher (0.12.3+) and the `<available_tools>`
@@ -622,15 +665,6 @@ class EncryptedStr(str):
         )
 
 
-# Import OpenWebUI builtin tools helper
-try:
-    from open_webui.utils.tools import get_builtin_tools
-
-    BUILTIN_TOOLS_AVAILABLE = True
-except ImportError:
-    get_builtin_tools = None
-    BUILTIN_TOOLS_AVAILABLE = False
-
 # Appended to the system prompt by OpenWebUI when the Code Interpreter button is
 # on (pyodide engine); removed again when Anthropic code execution replaces it.
 try:
@@ -741,6 +775,8 @@ class PipeRequestContext:
     builtin_tools: Dict[str, Any] = field(default_factory=dict)
     api_tool_names: List[str] = field(default_factory=list)
     offered_tool_names: set = field(default_factory=set)
+    # tool_id -> message of computers that turned out to be offline in this run.
+    offline_machines: Dict[str, str] = field(default_factory=dict)
     api_key: str = ""
 
     # Persistence throttle for progress re-renders (see REPLACE_PERSIST_INTERVAL)
@@ -926,6 +962,8 @@ class Pipe:
     # report max_tokens (custom/Azure endpoints, ENABLED_MODELS manual ids). The
     # live API value always wins for direct Anthropic. Keyed by base (suffix-stripped) id.
     MODEL_MAX_TOKENS_FALLBACK = {
+        "claude-opus-5-6": 128000,
+        "claude-sonnet-5-6": 128000,
         "claude-opus-5-5": 128000,
         "claude-sonnet-5-5": 128000,
         "claude-opus-5": 128000,
@@ -935,7 +973,6 @@ class Pipe:
         "claude-opus-4-5": 64000,
         "claude-sonnet-5": 128000,
         "claude-sonnet-4-6": 128000,
-        "claude-sonnet-4-5": 64000,
         "claude-fable-5": 128000,
         "claude-mythos-5": 128000,
         "claude-fable-5-1": 128000,
@@ -955,6 +992,8 @@ class Pipe:
     # max_input_tokens as reported by /v1/models (verified 2026-08-10); Haiku 4.5
     # and Opus 4.5 are the 200k exceptions and stay on the generic default.
     MODEL_CONTEXT_LENGTH_FALLBACK = {
+        "claude-opus-5-6": 1000000,
+        "claude-sonnet-5-6": 1000000,
         "claude-opus-5-5": 1000000,
         "claude-sonnet-5-5": 1000000,
         "claude-opus-5": 1000000,
@@ -969,7 +1008,6 @@ class Pipe:
         "claude-opus-4-7": 1000000,
         "claude-opus-4-6": 1000000,
         "claude-sonnet-4-6": 1000000,
-        "claude-sonnet-4-5": 1000000,
         "claude-haiku-5-5": 1000000,
     }
 
@@ -983,7 +1021,44 @@ class Pipe:
     # then sends explicit `budget_tokens` thinking to a model that wants
     # `thinking:{"type":"adaptive"}` -- which the API rejects. Pinning it per identity makes those endpoints
     # behave like the direct one.
+    #
+    # `prefix_check_enforced`: the model always answers a changed prefix in
+    # front of replayed thinking with a 400, on every account. The payload then
+    # carries block_binding drop_block from the start (request/payload.py).
+    #
+    # `thinking_always_on`: thinking cannot be disabled, and the thinking toggle
+    # maps "off" to effort low. `thinking_cannot_be_off` (Fable/Mythos 5 and
+    # 5.1) is the same API behaviour without that mapping: chats on them have
+    # always followed EFFORT, only background tasks (shared/tasks.py) use it.
     MODEL_CAPABILITY_OVERRIDES = {
+        # Opus 5.6 / Sonnet 5.6 (2026-12-21). No supports_fast_mode on Opus 5.6:
+        # speed "fast" exists on Google Cloud only, the Claude API returns a 400.
+        "claude-opus-5-6": {
+            "supports_dynamic_filtering": True,
+            "supports_compaction": True,
+            "supports_thinking": True,
+            "supports_adaptive_thinking": True,
+            "supports_effort": True,
+            "supports_effort_xhigh": True,
+            "supports_effort_max": True,
+            "supports_structured_outputs": True,
+            "thinking_always_on": True,
+            "supports_forced_tool_choice": False,
+            "prefix_check_enforced": True,
+        },
+        "claude-sonnet-5-6": {
+            "supports_dynamic_filtering": True,
+            "supports_compaction": True,
+            "supports_thinking": True,
+            "supports_adaptive_thinking": True,
+            "supports_effort": True,
+            "supports_effort_xhigh": True,
+            "supports_effort_max": True,
+            "supports_structured_outputs": True,
+            "thinking_always_on": True,
+            "supports_forced_tool_choice": False,
+            "prefix_check_enforced": True,
+        },
         # Fable 5.2 / Mythos 5.2 (2026-11-09): adaptive thinking always on,
         # no forced tool_choice, all five effort levels, fast mode GA (no beta
         # header). Mythos mirrors Fable (see the parity note below).
@@ -999,6 +1074,7 @@ class Pipe:
             "supports_structured_outputs": True,
             "thinking_always_on": True,
             "supports_forced_tool_choice": False,
+            "prefix_check_enforced": True,
         },
         "claude-mythos-5-2": {
             "supports_dynamic_filtering": True,
@@ -1012,16 +1088,19 @@ class Pipe:
             "supports_structured_outputs": True,
             "thinking_always_on": True,
             "supports_forced_tool_choice": False,
+            "prefix_check_enforced": True,
         },
         # Fable 5.1 / Mythos 5.1 reject tool_choice "tool" and "any" with a 400
         # (auto/none unchanged). /v1/models does not report that, so it is
-        # pinned by identity; Mythos mirrors Fable (see the parity note below).
+        # pinned by identity; Mythos mirrors Fable (see the parity note below),
+        # except that only Mythos 5.1 always enforces the prefix check.
         "claude-fable-5-1": {
             "supports_dynamic_filtering": True,
             "supports_compaction": True,
             "supports_adaptive_thinking": True,
             "supports_structured_outputs": True,
             "supports_forced_tool_choice": False,
+            "thinking_cannot_be_off": True,
         },
         "claude-mythos-5-1": {
             "supports_dynamic_filtering": True,
@@ -1029,12 +1108,15 @@ class Pipe:
             "supports_adaptive_thinking": True,
             "supports_structured_outputs": True,
             "supports_forced_tool_choice": False,
+            "thinking_cannot_be_off": True,
+            "prefix_check_enforced": True,
         },
          "claude-fable-5": {
             "supports_dynamic_filtering": True,
             "supports_compaction": True,
             "supports_adaptive_thinking": True,
             "supports_structured_outputs": True,
+            "thinking_cannot_be_off": True,
         },
          # Deliberately identical to claude-fable-5, its sibling: no account we
          # can query is entitled to Mythos, so its capabilities cannot be read
@@ -1045,19 +1127,17 @@ class Pipe:
             "supports_compaction": True,
             "supports_adaptive_thinking": True,
             "supports_structured_outputs": True,
+            "thinking_cannot_be_off": True,
         },
         # No capability fixups of their own, but they still need the structured
         # outputs pin: task requests fire on a freshly loaded Pipe whose API
         # capability cache is still empty, and Haiku 4.5 is a selectable
-        # MEMORY_REVIEW_MODEL. All three report structured_outputs support and
+        # MEMORY_REVIEW_MODEL. Both report structured_outputs support and
         # no adaptive thinking (verified 2026-08-10).
         "claude-haiku-4-5": {
             "supports_structured_outputs": True,
         },
         "claude-opus-4-5": {
-            "supports_structured_outputs": True,
-        },
-        "claude-sonnet-4-5": {
             "supports_structured_outputs": True,
         },
         "claude-opus-5-5": {
@@ -1168,6 +1248,10 @@ class Pipe:
     # cache immediately -- otherwise pointing the pipe at a different endpoint
     # keeps serving the previous endpoint's models until the TTL expires.
     _api_capabilities_cache_sig: str = ""
+    # A failed load at the start of a request is not repeated with every message.
+    _capabilities_failed_ts: float = 0.0
+    CAPABILITIES_RETRY_SECONDS = 600
+    CAPABILITIES_TIMEOUT_SECONDS = 10
 
     TOOL_CALL_TIMEOUT = 120  # Default; overridden by valve TOOL_CALL_TIMEOUT
 
@@ -1194,6 +1278,20 @@ class Pipe:
             "Bypasses /v1/models auto-discovery — required for endpoints without it (Azure, some proxies). "
             "Empty = auto-discover from the API.",
         )
+        MODEL_FILTER: str = Field(
+            default="",
+            description="Comma-separated model ids that appear in the model list. Entries with `*`, `?` or `[` are "
+            "patterns (e.g. `claude-opus-*`); `!` hides matches (e.g. `!claude-*-4-*`). Only `!` entries = all "
+            "models except those. Applies to ENABLED_MODELS too. OpenWebUI no longer knows hidden models: an old chat "
+            "on one continues with another model without a notice. Empty = all.",
+        )
+        NEWEST_MODELS: bool = Field(
+            default=False,
+            description="Adds one entry per model family to the model list, e.g. 'Claude Opus (newest)', that always "
+            "runs the newest Opus / Sonnet / Haiku / Fable model, so icon, access and list position are set up once. "
+            "Behaviour and price can change whenever Anthropic releases a model. MODEL_FILTER `*-newest` shows only "
+            "these entries.",
+        )
         ANTHROPIC_WORKSPACE_ID: str = Field(
             default="",
             description="AWS 'Claude on AWS' workspace id. When set, sent as the 'anthropic-workspace-id' "
@@ -1203,7 +1301,7 @@ class Pipe:
             default="dry-run",
             description="One-time upgrade of chats written before pipe 0.11 to OpenWebUI output items. "
             "dry-run: count what would change, on: convert, off: skip. Each runs once; the report "
-            "(anthropic_pipe_legacy_migration_*.json in OpenWebUI's data dir) is the marker, delete it to "
+            "(`anthropic_pipe_legacy_migration_*.json` in OpenWebUI's data dir) is the marker, delete it to "
             "run again. A turn is converted when the model gets the same messages afterwards; turns that "
             "carried the cache-diagnostics block or adjacent text blocks miss the prompt cache once.",
         )
@@ -1231,7 +1329,8 @@ class Pipe:
                 "request, instead of returning the refusal. 'default' lets Anthropic pick the "
                 "recommended model per refusal category; picking a model pins that one. "
                 "Claude API only — ignored on Bedrock / Vertex / Foundry endpoints and "
-                "for Haiku 5.5, which has no server-side fallback."
+                "for Haiku 5.5, which has no server-side fallback. A pinned model that Anthropic "
+                "does not permit for the chat model counts as 'default'."
             ),
         )
         ENABLE_INTERLEAVED_THINKING: bool = Field(
@@ -1243,7 +1342,7 @@ class Pipe:
             description=(
                 "Anthropic web search replaces OpenWebUI's search_web / fetch_url. "
                 "A model whose Web Search builtin tool is switched off cannot search, even with this on. "
-                "The Web Search button forces a search for that message."
+                "The Web Search button forces a search for that message while thinking is off; with thinking on, or on models that reject a forced tool (e.g. Opus 5.6, Sonnet 5.6), Claude decides itself."
             ),
         )
         CODE_EXECUTION: bool = Field(
@@ -1297,9 +1396,11 @@ class Pipe:
             "claude-haiku-5-5",
             "claude-sonnet-5",
             "claude-sonnet-5-5",
+            "claude-sonnet-5-6",
             "claude-opus-4-8",
             "claude-opus-5",
             "claude-opus-5-5",
+            "claude-opus-5-6",
             "same as chat model",
         ] = Field(
             default="claude-haiku-5-5",
@@ -1339,7 +1440,7 @@ class Pipe:
             default=120,
             ge=5,
             le=900,
-            description="Max seconds to wait for an Open Terminal bash command to finish before returning the partial output. Open Terminal's run_command is async — the pipe polls get_process_status until completion or this timeout.",
+            description="Max seconds to wait for an Open Terminal bash command to finish before returning the partial output. Open Terminal's run_command is async — the pipe polls get_process_status until completion or this timeout. In a saved chat on OpenWebUI 0.14+ at most 300: a command still running then goes to the background, and OpenWebUI starts a new reply with its result.",
         )
         ENABLE_TEXT_EDITOR_TOOL: bool = Field(
             default=False,
@@ -1365,7 +1466,7 @@ class Pipe:
             default=30,
             ge=10,
             le=9999,
-            description="Timeout in seconds for individual tool call execution.",
+            description="Timeout in seconds for individual tool call execution. Does not apply to OpenWebUI's ask_user, delegate_task and run_program, which end by themselves. Open Terminal's run_command and get_process_status get at least their own wait (300 seconds if none is given) plus 15 seconds.",
         )
         ENABLE_CACHE_DIAGNOSTICS: bool = Field(
             default=False,
@@ -1387,7 +1488,7 @@ class Pipe:
             "million tokens, keyed by model id. Keys: input, output, cache_write_5m, cache_write_1h, "
             "cache_read, fast_input, fast_output; omitted cache rates derive from `input` at Anthropic's "
             "standard multipliers (1.25x / 2x / 0.1x). Prompt-length pricing (Haiku 5.5): "
-            "long_context_threshold plus long_input / long_output (long_cache_* optional), applied to every "
+            "long_context_threshold plus long_input / long_output (`long_cache_*` optional), applied to every "
             "API call whose prompt exceeds the threshold. Example: "
             '{"claude-sonnet-5": {"input": 3, "output": 15}, "my-proxy-model": {"input": 1, "output": 5}}. '
             "Anthropic does not publish prices through the API, so this is how to track price changes "
@@ -1410,15 +1511,15 @@ class Pipe:
             le=64000,
             # Slider on OpenWebUI >= 0.12.5; older versions show a number box.
             json_schema_extra={"input": {"type": "range", "step": 1024}},
-            description="Thinking budget tokens. Only used by models without adaptive thinking (Haiku 4.5, Sonnet 4.5, Opus 4.5); newer models follow EFFORT.",
+            description="Thinking budget tokens. Only used by models without adaptive thinking (Haiku 4.5, Opus 4.5); newer models follow EFFORT.",
         )
-        THINKING_DISPLAY: Literal["summarized", "omitted", "updates"] = Field(
+        THINKING_DISPLAY: Literal["summarized", "omitted", "updates", "titles"] = Field(
             default="omitted",
-            description="'summarized' returns summarized thinking, 'omitted' hides thinking in favor of faster time-to-first-text, 'updates' (beta) hides reasoning but shows the short progress updates Fable 5 / 5.1, Opus 5.5 and Sonnet 5.5 write before each tool call.",
+            description="'summarized' returns summarized thinking, 'omitted' hides thinking in favor of faster time-to-first-text, 'updates' (beta) hides reasoning but shows the short progress updates Fable 5 / 5.1, Opus 5.5 / 5.6 and Sonnet 5.5 / 5.6 write before each tool call, 'titles' (beta) shows a short title per thinking step in the status line while Claude thinks (not for HIPAA-enabled organizations). On Opus 5.6 and Sonnet 5.6 a summary only arrives once the thinking is over; 'titles' is the live view there.",
         )
         EFFORT: Literal["low", "medium", "high", "xhigh", "max"] = Field(
             default="high",
-            description="How much effort should be applied to answer the next requestEffort level for this user. Also controllable via OpenWebUI's reasoning_effort parameter.",
+            description="Effort level for this user's requests. Also controllable via OpenWebUI's reasoning_effort parameter. Models that always think (Opus 5.5 / 5.6, Sonnet 5.6, Fable 5.2) run at 'low' while thinking is off.",
         )
         USE_PDF_NATIVE_UPLOAD: bool = Field(
             default=True,
@@ -1526,7 +1627,7 @@ class Pipe:
             json_schema_extra={
                 "input": {
                     "type": "multiselect",
-                    "options": list(DEFAULT_TOOL_SEARCH_EXCLUDE_TOOLS),
+                    "options": ANTHROPIC_SERVER_TOOL_NAMES + OPENWEBUI_BUILTIN_TOOL_NAMES,
                 }
             },
             description="Excluded Tools are always loaded. Anthropic tools and OpenWebUI-native tools (builtin + Open Terminal) are excluded by default.",
@@ -1537,8 +1638,8 @@ class Pipe:
             description="Enable the Advisor tool. A faster executor model consults a stronger advisor model mid-generation for strategic guidance.",
         )
         ADVISOR_MODEL: Literal[
-            "claude-opus-4-6", "claude-opus-4-7", "claude-opus-4-8", "claude-opus-5", "claude-opus-5-5",
-            "claude-sonnet-4-6", "claude-sonnet-5", "claude-sonnet-5-5", "claude-haiku-5-5",
+            "claude-opus-4-6", "claude-opus-4-7", "claude-opus-4-8", "claude-opus-5", "claude-opus-5-5", "claude-opus-5-6",
+            "claude-sonnet-4-6", "claude-sonnet-5", "claude-sonnet-5-5", "claude-sonnet-5-6", "claude-haiku-5-5",
             "claude-fable-5", "claude-mythos-5", "claude-fable-5-1", "claude-mythos-5-1",
             "claude-fable-5-2", "claude-mythos-5-2",
         ] = Field(
@@ -1559,7 +1660,7 @@ class Pipe:
         # Files API and Skills Settings
         USE_FILES_API: bool = Field(
             default=False,
-            description="Upload files to Anthropic Files API for code execution access. Overrides native PDF upload. Required for Anthropic API Skills to access attached files; can also be forced by the Files API Toggle or Companion Filter metadata.",
+            description="Upload every attached file to Anthropic's Files API for code execution access. Claude then reads it there: its text is no longer sent. Overrides native PDF upload. Required for Anthropic API Skills to access attached files; can also be forced by the Files API Toggle or Companion Filter metadata.",
         )
         SKILLS: List[str] = Field(
             default=[],
@@ -1584,7 +1685,8 @@ class Pipe:
             ge=0,
             description="Backstop against runaway non-image client tool results: text tool output "
             "estimated over this many tokens (len//4) is truncated with a note. 0 disables the guard. "
-            "Image blocks (converted from data:image;base64 tool output) are exempt.",
+            "Image blocks (converted from data:image;base64 tool output) are exempt. "
+            "OpenWebUI 0.14 cuts tool results at 100,000 characters before this (TOOL_OUTPUT_MAX_CHARS).",
         )
 
     def __init__(self):

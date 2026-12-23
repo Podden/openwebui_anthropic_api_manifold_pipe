@@ -54,6 +54,35 @@ def _clone(value: Any) -> Any:
     return json.loads(json.dumps(value, ensure_ascii=False, default=str))
 
 
+def without_file_refs(value: Any) -> Any:
+    """``value`` without references to Anthropic files: container uploads and ``file`` sources.
+
+    The pipe never stores one inside a call or result, but whoever can edit a
+    stored message could, and the API does not check whose file it is.
+    """
+    if isinstance(value, list):
+        return [without_file_refs(v) for v in value if not _is_file_ref(v)]
+    if isinstance(value, dict):
+        return {k: None if _is_file_ref(v) else without_file_refs(v) for k, v in value.items()}
+    return value
+
+
+def _is_file_ref(value: Any) -> bool:
+    if not isinstance(value, dict):
+        return False
+    source = value.get("source")
+    return value.get("type") == "container_upload" or (isinstance(source, dict) and source.get("type") == "file")
+
+
+def _is_result_block(block: Any) -> bool:
+    return isinstance(block, dict) and str(block.get("type") or "").endswith("tool_result")
+
+
+def _is_call_block(block: Any) -> bool:
+    """What the pipe stores as ``use``: a call, or a lone block (see ItemStream._inline)."""
+    return isinstance(block, dict) and (block.get("type") in (*CALL_BLOCKS, "compaction") or _is_result_block(block))
+
+
 def result_summary(block: dict) -> str:
     """Readable output of a server tool result. The exact block rides in provider_function."""
     btype = block.get("type", "")
@@ -69,7 +98,9 @@ def result_summary(block: dict) -> str:
         return f"{title or 'Fetched'}: {content.get('url', '')}"
     if isinstance(content, dict) and ("stdout" in content or "stderr" in content):
         text = "\n".join(p for p in (content.get("stdout"), content.get("stderr")) if p)
-        return (text or f"(no output, exit code {content.get('return_code')})")[:SUMMARY_LIMIT]
+        # A script that searched the web itself: the API returns its output encrypted.
+        empty = "output encrypted by Anthropic" if content.get("encrypted_stdout") else "no output"
+        return (text or f"({empty}, exit code {content.get('return_code')})")[:SUMMARY_LIMIT]
     if btype == "tool_search_tool_result" and isinstance(content, dict):
         names = [r.get("tool_name", "") for r in content.get("tool_references") or [] if isinstance(r, dict)]
         return ", ".join(names) or "No tools found"
@@ -146,7 +177,8 @@ class ItemStream:
         self._client_called = False
         self._response = 0
         self._client_responses: set = set()
-        self._attempt: tuple = (0, {}, {})
+        self._last_finished: Optional[str] = None
+        self._attempt: tuple = (0, {}, {}, None)
         self.usage: dict = {}
 
     # -- events ------------------------------------------------------------
@@ -154,6 +186,29 @@ class ItemStream:
         self.queue.put_nowait(_clone(event))
 
     def _add(self, item: dict) -> int:
+        if item["type"] != "function_call_output" and self._after_output(len(self.items)):
+            for call in self._calls.values():
+                if "output_idx" not in call:
+                    call["output_idx"] = self._append(self._open_output(call))
+        return self._append(item)
+
+    def _after_output(self, idx: int) -> bool:
+        return idx > 0 and self.items[idx - 1].get("type") == "function_call_output"
+
+    def _open_output(self, call: dict) -> dict:
+        """Placeholder output of a call that is still running.
+
+        OpenWebUI's replay pairs a call only with outputs in the group right
+        behind it; the next item ends that group. A script that is still open
+        while its calls finish one by one would be dropped, and every call it
+        made with it. Its output therefore takes its place now and is filled in
+        when the result arrives (_finish_call); ``after`` tells rebuild_run
+        where the result really belongs.
+        """
+        return {"id": _new_id("fco"), "type": "function_call_output", "call_id": self.items[call["idx"]]["call_id"],
+                "status": "in_progress", "output": [{"type": "input_text", "text": ""}]}
+
+    def _append(self, item: dict) -> int:
         idx = len(self.items)
         self.items.append(item)
         self._emit({"type": "response.output_item.added", "output_index": idx, "item": item})
@@ -187,7 +242,9 @@ class ItemStream:
         self._attempt = (
             len(self.items),
             {cid: dict(call) for cid, call in self._calls.items()},
-            {call["idx"]: _clone(self.items[call["idx"]]) for call in self._calls.values()},
+            {idx: _clone(self.items[idx]) for call in self._calls.values()
+             for idx in (call["idx"], call.get("output_idx")) if idx is not None},
+            self._last_finished,
         )
 
     def rollback(self) -> None:
@@ -197,7 +254,7 @@ class ItemStream:
         replaces one in place: the attempt's items become empty messages, which
         neither render nor replay, and calls it completed are reopened.
         """
-        mark, calls, before = self._attempt
+        mark, calls, before, self._last_finished = self._attempt
         for idx in range(mark, len(self.items)):
             self.items[idx] = {"id": self.items[idx].get("id") or _new_id("msg"), "type": "message",
                                "role": "assistant", "status": "completed", "content": []}
@@ -205,6 +262,13 @@ class ItemStream:
         for idx, item in before.items():
             if self.items[idx] != item:
                 self.items[idx] = item
+                self._done(idx)
+        # The emptied items end the output group too: use them for the open calls.
+        if self._after_output(mark):
+            waiting = [call for call in calls.values() if "output_idx" not in call]
+            for idx, call in zip(range(mark, len(self.items)), waiting):
+                self.items[idx] = self._open_output(call)
+                call["output_idx"] = idx
                 self._done(idx)
         self._calls = calls
         self._message = None
@@ -433,15 +497,25 @@ class ItemStream:
         # the API rejects a server_tool_use without one.
         if call.get("after_client"):
             payload["after_client"] = True
+        if "output_idx" in call:
+            if result is not None and not call["client"] and self._last_finished:
+                payload["after"] = self._last_finished
+        elif result is not None:
+            self._last_finished = call_id
         item["status"] = status
         if "started_at" in item:
             item["ended_at"] = time.time()
             item["duration"] = round(item["ended_at"] - item["started_at"], 3)
         item["provider_function"] = {"name": call.get("api_name", item["name"]), "arguments": {ANTHROPIC_KEY: payload}}
         self._done(call["idx"])
-        out = self._add({"id": _new_id("fco"), "type": "function_call_output", "call_id": call_id,
-                         "status": "completed", "output": [{"type": "input_text", "text": text}],
-                         **({"files": files} if files else {}), **({"embeds": embeds} if embeds else {})})
+        output = {"id": _new_id("fco"), "type": "function_call_output", "call_id": call_id,
+                  "status": "completed", "output": [{"type": "input_text", "text": text}],
+                  **({"files": files} if files else {}), **({"embeds": embeds} if embeds else {})}
+        out = call.get("output_idx")
+        if out is None:
+            out = self._add(output)
+        else:
+            self.items[out] = {**output, "id": self.items[out]["id"]}
         self._done(out)
 
     def _inline(self, block: dict) -> None:
@@ -588,12 +662,38 @@ def group_item_runs(messages: list[dict]) -> list[dict]:
     return grouped
 
 
+def open_calls_last(content: list[dict]) -> list[dict]:
+    """An assistant message with its unfinished calls behind all finished blocks.
+
+    When code execution calls a client tool while another server tool still
+    runs, the API streams [code_execution, web_search, tool_use, web_search
+    result] and rejects its own order on replay: only the tool_results may
+    follow a tool_use. Moving the tool_use alone is rejected too, the open
+    code_execution call has to go with it. Everything else keeps its place.
+    """
+    finished = {b.get("tool_use_id") for b in content}
+    hosts = {(b.get("caller") or {}).get("tool_id") for b in content if b.get("type") == "tool_use"} - finished - {None}
+    if not hosts:
+        return content
+    # Server calls the code made itself stay behind the call that runs it.
+    nested = {b["id"] for b in content if b.get("id") and (b.get("caller") or {}).get("tool_id") in hosts}
+
+    def rank(block: dict) -> int:
+        if block.get("type") == "tool_use":
+            return 2
+        is_open = block.get("type") == "server_tool_use" and block.get("id") not in finished
+        return int(is_open or block.get("id", block.get("tool_use_id")) in nested)
+
+    return sorted(content, key=rank)
+
+
 def rebuild_run(messages: list[dict]) -> list[dict]:
     """Anthropic messages for one turn's replay (assistant + tool messages).
 
     Server tool results go back into the assistant message right after their
-    call; client tool results become the next user message. The returned
-    blocks are fresh copies: callers add cache_control to them.
+    call; client tool results become the next user message. Blocks the pipe
+    does not write itself are left out (a stored message can be edited). The
+    returned blocks are fresh copies: callers add cache_control to them.
     """
     out: list[dict] = []
     current: Optional[list] = None
@@ -602,11 +702,13 @@ def rebuild_run(messages: list[dict]) -> list[dict]:
     payloads: dict[str, Optional[dict]] = {}
     dropped: set[str] = set()
     kept: set = set()
+    unanswered = {m["tool_call_id"] for m in messages if m.get("role") == "tool" and m.get("tool_call_id")}
+    late: dict[str, list] = {}  # results that arrived after another call's (ItemStream._open_output)
 
     def close() -> None:
         nonlocal current, results
         if current:
-            out.append({"role": "assistant", "content": current})
+            out.append({"role": "assistant", "content": open_calls_last(current)})
         if results:
             out.append({"role": "user", "content": results})
         current, results = None, []
@@ -620,7 +722,8 @@ def rebuild_run(messages: list[dict]) -> list[dict]:
                 current, carry = list(carry), []
             for detail in msg.get("reasoning_details") or []:
                 if isinstance(detail, dict) and detail.get("format") == DETAIL_FORMAT and isinstance(detail.get("block"), dict):
-                    current.append(detail["block"])
+                    if detail["block"].get("type") in REASONING_BLOCKS:
+                        current.append(detail["block"])
             text = msg.get("content")
             if isinstance(text, str) and text.strip():
                 current.append({"type": "text", "text": text})
@@ -630,13 +733,21 @@ def rebuild_run(messages: list[dict]) -> list[dict]:
                 payload = args.get(ANTHROPIC_KEY) if isinstance(args, dict) else None
                 if isinstance(payload, dict):
                     use = payload.get("use")
+                    result = without_file_refs(payload.get("result"))
+                    if not _is_call_block(use) or (result and not _is_result_block(result)):
+                        use = None
+                    elif _is_result_block(use):
+                        use = without_file_refs(use)
                     host = (use.get("caller") or {}).get("tool_id") if isinstance(use, dict) else None
                     if not use or (host and host not in kept):
                         # A server call that never got its result is left out (the
                         # API rejects it unpaired), and so are the calls its code made.
                         dropped.add(call.get("id", ""))
                         continue
-                    payloads[call.get("id", "")] = payload
+                    if result and payload.get("after") in unanswered:
+                        late.setdefault(payload["after"], []).append(result)
+                        result = None
+                    payloads[call.get("id", "")] = {**payload, "use": use, "result": result}
                     kept.add(use.get("id"))
                     current.append(use)
                 else:
@@ -645,6 +756,7 @@ def rebuild_run(messages: list[dict]) -> list[dict]:
                                     "input": args if isinstance(args, dict) else {}})
         elif role == "tool":
             call_id = msg.get("tool_call_id", "")
+            unanswered.discard(call_id)
             if call_id in dropped:
                 continue
             payload = payloads.get(call_id)
@@ -659,6 +771,9 @@ def rebuild_run(messages: list[dict]) -> list[dict]:
                     carry.append(payload["result"])
                 elif current is not None:
                     current.append(payload["result"])
+            # After a client call's result comes the next response, so the next assistant message.
+            client = payload is None or use.get("type") == "tool_use" or payload.get("after_client")
+            (carry if client or current is None else current).extend(late.pop(call_id, []))
     close()
     if carry:
         out.append({"role": "assistant", "content": carry})

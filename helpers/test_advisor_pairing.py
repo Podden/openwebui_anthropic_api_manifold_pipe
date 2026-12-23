@@ -1,74 +1,29 @@
 """Self-check for the advisor tool's executor-pair guard under dated model ids.
 
-Opus 5.5 has no row in Anthropic's advisor compatibility table, so the pipe must
-skip the advisor tool for an Opus-5.5 executor. Azure/custom proxies hand us dated
-ids like ``claude-opus-5-5-20260215``; a literal ``== "claude-opus-5-5"`` check
-misses those, re-enabling the advisor and 400-ing the request. The executor->advisor
-fallback lookup has the same dated-id blind spot. Both paths must normalize the id
+Anthropic accepts only certain executor/advisor pairs and answers any other with a
+400, so the pipe replaces an invalid advisor with the strongest valid one. Azure/custom
+proxies hand us dated ids like ``claude-opus-5-5-20260215``; looked up as they are, they
+miss the pair table and end up with the wrong advisor. The lookup must normalize the id
 exactly like ``get_model_info`` does.
 
-Runs without OpenWebUI and without network access: the method group is loaded from
-``src/`` and exercised against fake valves and a stub ``get_model_info``.
+Runs without OpenWebUI and without network access, against the real ``Pipe`` class of
+the built ``anthropic_pipe.py``.
 
 Usage:
     python helpers/test_advisor_pairing.py
 """
 from __future__ import annotations
 
-import importlib.util
-import json
 import sys
 from pathlib import Path
-from typing import Any
 
-SRC = Path(__file__).resolve().parents[1] / "src" / "anthropic_pipe"
-TOOLS_PATH = SRC / "request" / "tools.py"
-MODELS_PATH = SRC / "shared" / "models.py"
+# Load the built pipe itself: it brings every helper along, wherever a refactoring
+# moves it. After editing src/, rebuild before running this check.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.modules["open_webui"] = None  # same result where OpenWebUI is installed
+import anthropic_pipe  # noqa: E402
 
-
-def _load(name: str, path: Path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-_tools = _load("_adv_tools", TOOLS_PATH)
-_models = _load("_adv_models", MODELS_PATH)
-
-# The compiled artifact resolves these from module scope inside class Pipe;
-# in isolation the tool-search deferral helper and json are all this path needs.
-_tools.json = json
-_tools.normalize_tool_name_list = lambda value: set()
-
-
-class FakeValves:
-    ENABLE_BASH_TOOL = False
-    ENABLE_TEXT_EDITOR_TOOL = False
-    WEB_SEARCH = False
-    WEB_FETCH = False
-    ENABLE_PROGRAMMATIC_TOOL_CALLING = False
-
-
-class FakeUserValves:
-    def __init__(self, advisor_model: str):
-        self.ENABLE_ADVISOR_TOOL = True
-        self.ADVISOR_MODEL = advisor_model
-        self.ADVISOR_MAX_USES = 0
-        self.ADVISOR_CACHING = "off"
-        self.ENABLE_DYNAMIC_FILTERING = False
-        self.ENABLE_TOOL_SEARCH = False
-        self.TOOL_SEARCH_EXCLUDE_TOOLS = ""
-        self.TOOL_SEARCH_MAX_DESCRIPTION_LENGTH = 1000
-        self.TOOL_SEARCH_TYPE = "bm25"
-
-
-class Pipe(_tools.PipeRequestToolsMethods, _models.PipeModelSupportMethods):
-    valves = FakeValves()
-
-    def get_model_info(self, model_name):  # noqa: D401 - stub
-        return {}
+Pipe = anthropic_pipe.Pipe
 
 
 def _advisor_tool(model_name: str, advisor_model: str = "claude-opus-5"):
@@ -77,7 +32,9 @@ def _advisor_tool(model_name: str, advisor_model: str = "claude-opus-5"):
         __tools__={},
         body={},
         actual_model_name=model_name,
-        __user__={"valves": FakeUserValves(advisor_model)},
+        __user__={
+            "valves": Pipe.UserValves(ENABLE_ADVISOR_TOOL=True, ADVISOR_MODEL=advisor_model)
+        },
         __metadata__={},
     )
     return next((t for t in tools if t.get("name") == "advisor"), None)
@@ -101,30 +58,24 @@ check(
     Pipe._normalize_model_name("claude-opus-5-5") == "claude-opus-5-5",
 )
 
-# 2. The regression target: a dated Opus-5.5 id must skip the advisor entirely.
-check(
-    "dated claude-opus-5-5-20260215 -> advisor skipped",
-    _advisor_tool("claude-opus-5-5-20260215") is None,
-)
-# 3. The undated case must keep skipping (no regression).
-check(
-    "undated claude-opus-5-5 -> advisor skipped",
-    _advisor_tool("claude-opus-5-5") is None,
-)
 
-# 4. A dated non-Opus-5.5 executor still gets an advisor, and the executor->advisor
-#    fallback lookup resolves on the normalized id. Fable 5 pairs only with Fable 5,
-#    so an opus-5 advisor must be downgraded to claude-fable-5 — which only happens
-#    when the dated id is normalized before the valid_advisors lookup.
-fable = _advisor_tool("claude-fable-5-20260101", advisor_model="claude-opus-5")
-check(
-    "dated claude-fable-5-* -> advisor appended",
-    fable is not None,
-)
-check(
-    "dated claude-fable-5-* -> advisor downgraded to claude-fable-5 (normalized lookup)",
-    fable is not None and fable.get("model") == "claude-fable-5",
-)
+
+def check_pair(executor: str, configured: str, expected: str):
+    tool = _advisor_tool(executor, advisor_model=configured)
+    got = tool and tool.get("model")
+    check(f"{executor} with {configured} -> {expected} (got {got})", got == expected)
+
+
+# 2. Opus 5.5 rejects Opus 4.8 as advisor, dated or not. An id missing from the table
+#    would get claude-opus-5 instead.
+check_pair("claude-opus-5-5-20260215", "claude-opus-4-8", "claude-opus-5-5")
+check_pair("claude-opus-5-5", "claude-opus-4-8", "claude-opus-5-5")
+
+# 3. A valid pair stays as configured, also for a dated id.
+check_pair("claude-fable-5-20260101", "claude-opus-5-6", "claude-opus-5-6")
+
+# 4. Fable 5.2 pairs only with Fable / Mythos 5.2.
+check_pair("claude-fable-5-2-20260101", "claude-opus-5", "claude-fable-5-2")
 
 if check.failed:
     print("\nFAILURES above")

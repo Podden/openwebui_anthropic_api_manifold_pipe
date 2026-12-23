@@ -25,6 +25,10 @@ class PipeTaskSupportMethods:
     # list or a memory-operations array will ever need.
     TASK_MAX_TOKENS_CAP = 8192
 
+    # Added to max_tokens for models that think by default. Thinking counts
+    # against it, and OpenWebUI allows 1000 tokens for a title and 4 for an emoji.
+    TASK_THINKING_HEADROOM = 2048
+
     # Response schemas for the task requests whose prompt asks for raw JSON.
     #
     # OpenWebUI parses these answers with json.loads and drops the whole task
@@ -130,18 +134,26 @@ class PipeTaskSupportMethods:
             messages = body.get("messages", [])
             model_info = self.get_model_info(actual_model_name)
 
+            max_tokens = body.get("max_tokens") or model_info.get("max_tokens", 4096)
+            always_thinks = model_info.get("thinking_always_on") or model_info.get("thinking_cannot_be_off")
+            can_turn_off = model_info.get("thinking_on_by_default")
+            if always_thinks or can_turn_off:
+                max_tokens += self.TASK_THINKING_HEADROOM
+
             # Build simple payload for task request (non-streaming)
             task_payload = {
                 "model": actual_model_name,
                 # The model's real output limit, but capped: a non-streaming
                 # request may not ask for more than TASK_MAX_TOKENS_CAP.
-                "max_tokens": min(
-                    body.get("max_tokens") or model_info.get("max_tokens", 4096),
-                    self.TASK_MAX_TOKENS_CAP,
-                ),
+                "max_tokens": min(max_tokens, self.TASK_MAX_TOKENS_CAP),
                 "messages": self._process_messages_for_task(messages),
                 "stream": False,
             }
+
+            # Tasks are bookkeeping: no thinking where the model allows that,
+            # the lowest effort (below) where it always thinks.
+            if can_turn_off:
+                task_payload["thinking"] = {"type": model_info.get("thinking_off_type", "disabled")}
 
             # Pin the response shape for the JSON-answering tasks, so a stray
             # markdown fence or a polite preamble can no longer cost OpenWebUI
@@ -149,11 +161,20 @@ class PipeTaskSupportMethods:
             response_schema = (
                 self.TASK_RESPONSE_SCHEMAS.get(task) if isinstance(task, str) else None
             )
+            if response_schema is None:
+                # Callers that bring their own schema, e.g. OpenWebUI's
+                # "structured_outputs" tool search engine (task "decisions").
+                response_format = body.get("response_format")
+                if isinstance(response_format, dict) and response_format.get("type") == "json_schema":
+                    response_schema = (response_format.get("json_schema") or {}).get("schema")
+            output_config: dict[str, Any] = {}
+            if always_thinks and model_info.get("supports_effort"):
+                output_config["effort"] = "low"
             if response_schema and model_info.get("supports_structured_outputs"):
-                task_payload["output_config"] = {
-                    "format": {"type": "json_schema", "schema": response_schema}
-                }
+                output_config["format"] = {"type": "json_schema", "schema": response_schema}
                 logger.debug(f"Structured output enabled for task {task}")
+            if output_config:
+                task_payload["output_config"] = output_config
 
             # Some task callers rely on their system prompt: OpenWebUI's memory
             # background review (metadata.task == "memory_review") instructs the
@@ -182,29 +203,51 @@ class PipeTaskSupportMethods:
             api_key = self.valves.ANTHROPIC_API_KEY
             client = self._build_anthropic_client(api_key)
 
-            try:
-                response = await client.messages.create(**task_payload)
-            except Exception as struct_err:
-                # Self-healing fallback. `supports_structured_outputs` can be
-                # wrong in the optimistic direction on a proxy endpoint that
-                # serves an Anthropic model id without implementing
-                # output_config. Losing the schema costs a markdown fence;
-                # losing the request costs the whole task, so retry plain
-                # rather than let the outer handler swallow it.
-                if "output_config" not in task_payload:
-                    raise
-                logger.warning(
-                    f"Task {task} rejected with structured outputs, retrying "
-                    f"without: {struct_err}"
+            # Self-healing fallbacks. `supports_structured_outputs` can be wrong
+            # in the optimistic direction on a proxy endpoint that serves an
+            # Anthropic model id without implementing output_config. Losing the
+            # schema costs a markdown fence; losing the request costs the whole
+            # task. The first fallback drops only the schema, the last one
+            # every optional field.
+            attempts = [task_payload]
+            if "format" in output_config:
+                plain = {k: v for k, v in task_payload.items() if k != "output_config"}
+                if "effort" in output_config:
+                    plain["output_config"] = {"effort": output_config["effort"]}
+                attempts.append(plain)
+            if "thinking" in attempts[-1] or "output_config" in attempts[-1]:
+                attempts.append(
+                    {k: v for k, v in task_payload.items() if k not in ("thinking", "output_config")}
                 )
-                task_payload.pop("output_config", None)
-                response = await client.messages.create(**task_payload)
+            while True:
+                task_payload = attempts.pop(0)
+                try:
+                    response = await client.messages.create(**task_payload)
+                except Exception as task_err:
+                    if not attempts:
+                        raise
+                    logger.warning(f"Task {task} rejected, retrying with fewer options: {task_err}")
+                    continue
+                # HTTP 200, but the JSON is cut off or missing: discard and resend.
+                if response.stop_reason == "schema_enforcement_failed" and attempts:
+                    logger.warning(f"Task {task}: schema_enforcement_failed, retrying without the schema")
+                    continue
+                break
+            if response.stop_reason == "max_tokens":
+                logger.warning(
+                    f"Task {task}: answer cut off at max_tokens={task_payload['max_tokens']}"
+                )
 
             # Extract text from response
             text_parts = []
             for content_block in response.content:
                 if content_block.type == "text":
                     text_parts.append(content_block.text)
+
+            # With a schema only the last text block is the answer: an earlier
+            # one can hold unfinished JSON (Opus / Sonnet 5.6 migration guides).
+            if "format" in task_payload.get("output_config", {}):
+                text_parts = text_parts[-1:]
 
             # Join without adding line breaks - preserve original formatting
             result = "".join(text_parts).strip()

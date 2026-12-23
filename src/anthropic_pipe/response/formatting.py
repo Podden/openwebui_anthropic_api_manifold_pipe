@@ -18,7 +18,8 @@ class PipeStreamSupportMethods:
     def _decode_block_payload(payload_b64: str) -> Optional[Any]:
         """Decode a base64-encoded JSON payload. Returns None on failure."""
         try:
-            return json.loads(base64.b64decode(payload_b64).decode("utf-8"))
+            block = json.loads(base64.b64decode(payload_b64).decode("utf-8"))
+            return without_file_refs(block) if _is_result_block(block) else block
         except Exception:
             return None
 
@@ -137,13 +138,12 @@ class PipeStreamSupportMethods:
     ) -> str:
         """Bridge native bash tool calls to Open Terminal's run_command callable.
 
-        Open Terminal's `run_command` is *asynchronous*: it returns a process
-        descriptor (``id``, ``status="running"``, empty ``output``) immediately
-        and the actual stdout/stderr must be polled via ``get_process_status``.
-        This wrapper hides that detail from the model — it polls until the
-        process completes (or times out) and returns a single concatenated
-        result string, so Claude's bash tool semantics ("send command, receive
-        output") are preserved.
+        Open Terminal's `run_command` returns a process descriptor. While its
+        status is "running" (after `wait` seconds, up to 300), the rest of the
+        output has to be polled via ``get_process_status``. This wrapper hides
+        that from the model: it polls until the process completes (or times
+        out) and returns one result string. In a saved chat on OpenWebUI 0.14+
+        a running command is left to OpenWebUI, see ``_run_terminal_command``.
 
         - {command: "..."}  → run_command + poll until done.
         - {restart: true}   → no native restart endpoint exists; reset CWD via `cd ~`.
@@ -153,7 +153,12 @@ class PipeStreamSupportMethods:
             if not run_cmd:
                 return "Error: run_command callable is not available."
             if tool_input.get("restart"):
-                await run_cmd(command="cd ~")
+                # Without `wait`, Open Terminal before 0.19.2 returns "running" at once, and
+                # OpenWebUI 0.14 answers that with a new, paid reply when the command exits.
+                try:
+                    await run_cmd(command="cd ~", wait=10)
+                except TypeError:
+                    await run_cmd(command="cd ~")
                 await self._emit_terminal_event(emitter, "run_command")
                 return "Bash session reset (working dir → $HOME)."
             command = tool_input.get("command", "")
@@ -163,6 +168,8 @@ class PipeStreamSupportMethods:
             result = await self._run_terminal_command(__tools__, command)
             await self._emit_terminal_event(emitter, "run_command")
             return result
+        except MachineOffline as e:
+            return f"Error: {e}"
         except Exception as e:
             logger.exception("bash dispatch failed")
             return f"Error executing bash command: {e}"
@@ -170,9 +177,10 @@ class PipeStreamSupportMethods:
     async def _run_terminal_command(self, __tools__: dict, command: str) -> str:
         """Run a shell command via Open Terminal and wait for its result.
 
-        Open Terminal's ``run_command`` is asynchronous by default, but both
         ``run_command`` and ``get_process_status`` accept a server-side
         long-poll ``wait`` (≤300s) that returns early when the process exits.
+        Without it, ``run_command`` waits 300 s since Open Terminal 0.19.2 and
+        returned at once before.
         Prefer that; fall back to sleep-polling for older terminal builds.
         Path/query parameter names must match the OpenAPI spec exactly
         (``process_id``, not ``id``) — OpenWebUI's tool wrapper silently drops
@@ -193,6 +201,10 @@ class PipeStreamSupportMethods:
             return self._stringify_terminal_result(raw)
         status = data.get("status")
         if status and status != "running":
+            return self._format_bash_process_result(data)
+        if data.get("note"):
+            # OpenWebUI 0.14 in a saved chat watches the command itself and starts a
+            # new reply with its result. Polling on would deliver the output twice.
             return self._format_bash_process_result(data)
 
         process_id = data["id"]
@@ -272,12 +284,12 @@ class PipeStreamSupportMethods:
             return True, None
 
         name = tool_call_data.get("name", "tool")
+        # shown_input: the arguments without a stray `params` wrapper (client_tool.py)
+        shown = tool_call_data.get("shown_input", tool_call_data.get("input"))
         try:
-            args = json.dumps(
-                tool_call_data.get("input") or {}, ensure_ascii=False, indent=2
-            )
+            args = json.dumps(shown or {}, ensure_ascii=False, indent=2)
         except (TypeError, ValueError):
-            args = str(tool_call_data.get("input"))
+            args = str(shown)
         if len(args) > 2000:
             args = args[:2000] + "\n… (truncated)"
 
@@ -293,7 +305,7 @@ class PipeStreamSupportMethods:
                         "tool_call": {
                             "id": tool_call_data.get("id"),
                             "name": name,
-                            "arguments": tool_call_data.get("input") or {},
+                            "arguments": shown or {},
                         },
                     },
                 }
@@ -321,16 +333,25 @@ class PipeStreamSupportMethods:
         tool_call_data: dict,
         awaitable: Awaitable[Any],
         timeout_s: Optional[float] = None,
+        ask: bool = True,
     ) -> tuple[dict, Any, Optional[Exception]]:
         """Await a tool coroutine and keep its tool_use metadata attached.
 
         ``timeout_s`` overrides the generic TOOL_CALL_TIMEOUT valve — the Open
         Terminal bash/text_editor bridges poll internally up to
-        BASH_TOOL_TIMEOUT and must not be killed early by the generic limit."""
+        BASH_TOOL_TIMEOUT and must not be killed early by the generic limit.
+        ``ask=False`` skips the approval prompt (nothing runs)."""
+        name, args, tool = tool_call_data.get("resolved") or ("", {}, {})
+        tool_id = tool.get("tool_id")
+        if timeout_s is None and tool_id in OWUI_WAITING_TOOL_IDS:
+            timeout_s = float("inf")
         if timeout_s is None:
             timeout_s = getattr(self.valves, "TOOL_CALL_TIMEOUT", self.TOOL_CALL_TIMEOUT)
+            timeout_s = max(timeout_s, _machine_wait_limit(name, args, tool))
 
-        approved, denial = await self._await_tool_approval(tool_call_data)
+        approved, denial = True, None
+        if ask and tool_id != "builtin:ask_user":  # a question needs no permission, as in OpenWebUI
+            approved, denial = await self._await_tool_approval(tool_call_data)
         if not approved:
             if hasattr(awaitable, "close"):
                 awaitable.close()  # never started; release it without a warning
@@ -348,6 +369,69 @@ class PipeStreamSupportMethods:
             )
         except Exception as e:
             return tool_call_data, None, e
+
+    @staticmethod
+    def _owui_user(user: Any) -> Any:
+        """``__user__`` as OpenWebUI's UserModel, which its helpers expect; the dict itself if that fails."""
+        try:
+            from open_webui.models.users import UserModel
+
+            return UserModel(**{k: v for k, v in user.items() if k != "valves"})
+        except Exception:
+            return user
+
+    async def _finish_tool_result(
+        self,
+        request: Any,
+        metadata: Optional[dict],
+        user: Any,
+        emitter: Optional[Callable],
+        resolved: tuple,
+        raw: Any,
+    ) -> tuple[Any, list, list, list]:
+        """What OpenWebUI's own tool loop does with a tool's return value.
+
+        ``resolved`` is ``(name, args, tool entry)`` of the tool that ran.
+        Returns ``(result, files, embeds, image blocks)``; the result is a
+        string unless OpenWebUI's process_tool_result is unavailable or failed.
+        """
+        name, args, tool = resolved
+        tool_type = (tool or {}).get("type") or "pipe"
+        result, images, on_machine_event = raw, [], None
+        if tool_type == "terminal" and isinstance(raw, tuple):
+            try:  # OpenWebUI 0.13.5+
+                from open_webui.utils.middleware import build_machine_file_tool_result, machine_event_handler
+
+                result = build_machine_file_tool_result(name, args, raw, tool, metadata) or raw
+                on_machine_event = machine_event_handler
+            except ImportError:
+                pass
+        elif tool_type == "mcp" and isinstance(raw, list):
+            # process_tool_result turns these into file links, which Claude cannot open.
+            images = [
+                self._build_tool_result_image_block(item["mimeType"].split("/", 1)[1], item["data"], user)
+                for item in raw
+                if isinstance(item, dict)
+                and item.get("type") == "image"
+                and item.get("mimeType") in self.ANTHROPIC_IMAGE_TYPES
+                and item.get("data")
+            ]
+        if not (PROCESS_TOOL_RESULT_AVAILABLE and request):
+            return (raw[0] if isinstance(raw, tuple) and raw else raw), [], [], images
+        try:
+            result, files, embeds = await process_tool_result(
+                request, name, result, tool_type, metadata=metadata, user=self._owui_user(user)
+            )
+        except Exception as e:
+            logger.warning(f"process_tool_result failed for '{name}': {e}")
+            return (raw[0] if isinstance(raw, tuple) and raw else raw), [], [], images
+        images.extend(self._tool_result_file_images(files, user))
+        if on_machine_event:
+            try:
+                await on_machine_event(name, args, result, emitter)
+            except Exception:
+                logger.debug("machine event for '%s' failed", name, exc_info=True)
+        return result, files or [], embeds or [], images
 
     @staticmethod
     def _parse_terminal_payload(raw: Any) -> Any:
@@ -400,8 +484,14 @@ class PipeStreamSupportMethods:
             meta_bits.append("truncated=true")
         if "timed_out_after_s" in data:
             meta_bits.append(f"timed_out_after_s={data['timed_out_after_s']}")
+        if data.get("note"):
+            meta_bits.append(f"process_id={data.get('id')}")
+            if data.get("log_path"):
+                meta_bits.append(f"log_path={data['log_path']}")
         if meta_bits:
             parts.append("[" + " ".join(meta_bits) + "]")
+        if data.get("note"):
+            parts.append(str(data["note"]))
 
         if not parts:
             return "(no output)"
@@ -500,6 +590,8 @@ class PipeStreamSupportMethods:
 
             else:
                 return f"Error: unsupported text_editor command '{command}'."
+        except MachineOffline as e:
+            return f"Error: {e}"
         except Exception as e:
             logger.exception("text_editor dispatch failed")
             return f"Error in text_editor.{tool_input.get('command', '?')}: {e}"

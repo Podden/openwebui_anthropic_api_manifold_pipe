@@ -461,6 +461,13 @@ class PipeLegacyMethods:
         if mode == "off" or "." not in (model or "") or getattr(self, "_legacy_migration_mode", None) == mode:
             return
         self._legacy_migration_mode = mode
+        if _owui_version_below((0, 12, 2)):
+            # Before 0.12.0 update_chat_by_id replaces the whole chat JSON instead of
+            # merging it, and below 0.12.2 the pipe does not write output items yet.
+            logger.warning(
+                f"Legacy chat migration skipped: it needs OpenWebUI 0.12.2 or newer, this is {OPENWEBUI_VERSION}"
+            )
+            return
         self._legacy_migration_task = asyncio.create_task(
             self._run_legacy_migration(model.split(".", 1)[0], apply=mode == "on")
         )

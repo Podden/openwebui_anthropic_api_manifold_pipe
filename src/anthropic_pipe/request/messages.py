@@ -8,7 +8,7 @@ logger = logging.getLogger(__name__)
 
 class PipeRequestMessagesMethods:
     def _convert_messages_to_claude_format(
-        self, raw_messages
+        self, raw_messages, rag_metadata: Optional[dict] = None
     ) -> tuple[list[dict], list[dict], list[str]]:
         """Convert a raw OpenWebUI message list into Claude system/processed messages plus extracted marker metadata."""
         processed_messages: list[Dict[str, Any]] = []
@@ -145,7 +145,7 @@ class PipeRequestMessagesMethods:
                     # own, so the cache breakpoint can sit right before it. RAG
                     # first, then memories -- RAG arrives merged into the prose
                     # by OpenWebUI, memories are appended by us.
-                    self._split_rag_into_trailing_block(processed_messages[-1])
+                    self._split_rag_into_trailing_block(processed_messages[-1], rag_metadata)
 
                     if extracted_memories:
                         processed_messages[-1]["content"].append(
@@ -188,6 +188,66 @@ class PipeRequestMessagesMethods:
             b for b in message["content"] if b.get("type") != "text" or b.get("text", "").strip()
         ]
         return extracted or []
+
+    @staticmethod
+    def _media_text(kind: str, transcript: str = "") -> str:
+        """What Claude gets instead of an audio or video part (OpenWebUI 0.14 Audio/Video Input)."""
+        media = "audio" if kind == "input_audio" else "video"
+        if transcript:
+            return f"[Transcript of the attached {media} file]\n{transcript}"
+        return (
+            f"[The user attached {media}, which Claude cannot read, and there is no transcript. Tell them to switch off "
+            f"'{media.capitalize()} Input' in this model's capabilities, so Open WebUI transcribes the file, "
+            "and to upload it again.]"
+        )
+
+    async def _replace_media_parts(
+        self, messages: List[dict], metadata: Optional[dict], user: Optional[dict], files: Any, status: Any
+    ) -> None:
+        """Replace audio and video parts with their stored transcript, or with a note that Claude cannot read them.
+
+        OpenWebUI 0.14 adds them for models with the Audio/Video Input capability
+        and then leaves the file out of the normal file context. The parts carry
+        no file id; metadata["media_file_ids"] lists the ids in the same order.
+        """
+        parts = [
+            (message, index, item["type"])
+            for message in messages
+            if isinstance(message.get("content"), list)
+            for index, item in enumerate(message["content"])
+            if isinstance(item, dict) and item.get("type") in ("input_audio", "video_url")
+        ]
+        if not parts:
+            return
+        ids = (metadata or {}).get("media_file_ids") or []
+        if len(ids) != len(parts) or not FILES_AVAILABLE:
+            ids = [None] * len(parts)  # one could not be loaded: which id belongs to which part is unknown
+        # Sent as text of its own already (request/files.py).
+        full_text_ids = await self._full_text_file_ids(files, metadata, user) if any(ids) else set()
+        last_user = next((m for m in reversed(messages) if m.get("role") == "user"), None)
+        unread = False
+        for (message, index, kind), file_id in zip(parts, ids):
+            if file_id in full_text_ids:
+                media = "audio" if kind == "input_audio" else "video"
+                text = f"[Attached {media} file: its transcript is in this conversation as a source.]"
+            else:
+                transcript = ""
+                try:
+                    file = await self._load_file(file_id, user) if file_id else None
+                    if file:
+                        transcript = str((file.data or {}).get("content") or "").strip()
+                except Exception as e:
+                    logger.warning(f"Transcript of file {file_id} not loaded: {e}")
+                text = self._media_text(kind, transcript)
+                unread = unread or (not transcript and message is last_user)
+            message["content"] = [
+                {"type": "text", "text": text} if i == index else item for i, item in enumerate(message["content"])
+            ]
+        if unread:
+            await status.notification(
+                "Claude cannot read audio or video. Switch off Audio Input and Video Input for this model, "
+                "so Open WebUI transcribes the file, and upload it again."
+            )
 
     def _convert_content_to_claude_format(
         self, content: Union[str, List[dict], None], role: str = "user"
@@ -326,6 +386,10 @@ class PipeRequestMessagesMethods:
             elif item.get("type") == "tool_results":
                 converted_results = self._process_tool_results(item)
                 processed_content.extend(converted_results)
+
+            elif item.get("type") in ("input_audio", "video_url"):
+                # Normally replaced before (_replace_media_parts).
+                processed_content.append({"type": "text", "text": self._media_text(item["type"])})
 
             else:
                 logger.debug(
@@ -495,7 +559,7 @@ class PipeRequestMessagesMethods:
         )
 
     @staticmethod
-    def _split_rag_into_trailing_block(msg: dict) -> bool:
+    def _split_rag_into_trailing_block(msg: dict, rag_metadata: Optional[dict] = None) -> bool:
         """Move OpenWebUI's RAG template out of the prose into its own trailing
         text block. Returns True when something was moved.
 
@@ -524,11 +588,42 @@ class PipeRequestMessagesMethods:
         if not isinstance(content, list):
             return False
 
+        # Which text is the template comes from OpenWebUI itself, not from its
+        # wording (admins edit it; 0.13.5 dropped the "### Task:" heading):
+        # `sources` lists what was retrieved and `base_user_prompt` is the first
+        # text item before the rendered template was put in front of every text
+        # item. Whatever precedes that suffix is the template. The pattern is
+        # the fallback for requests without both fields.
+        # OpenWebUI 0.14 leaves its <attached_files> block out of base_user_prompt
+        # and, with images attached, sends it as a text item of its own. It comes
+        # back in front of the prompt every turn, so it is not template either.
+        md = rag_metadata or {}
+        base = md.get("base_user_prompt")
+        rag_prefix = None
+        if md.get("sources") and isinstance(base, str) and base:
+            first = next(
+                (b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"),
+                "",
+            )
+            prefix = first[: -len(base)] if first.endswith(base) else first
+            if prefix.endswith("\n</attached_files>\n\n") and "<attached_files>\n" in prefix:
+                prefix = prefix[: prefix.rindex("<attached_files>\n")]
+            if prefix != first and "<source" in prefix:
+                rag_prefix = prefix
+
         extracted: list[str] = []
         for block in content:
             if not isinstance(block, dict) or block.get("type") != "text":
                 continue
             text = block.get("text", "")
+            if rag_prefix is not None:
+                if not text.startswith(rag_prefix):
+                    continue
+                if rag_prefix.strip() not in extracted:
+                    extracted.append(rag_prefix.strip())
+                # Unstripped: the next turn replays exactly this text.
+                block["text"] = text[len(rag_prefix):]
+                continue
             match = PATTERN_RAG_MESSAGE.search(text)
             if not match:
                 continue
@@ -547,7 +642,8 @@ class PipeRequestMessagesMethods:
         ]
         msg["content"].append({"type": "text", "text": "\n\n".join(extracted)})
         logger.debug(
-            f"📋 RAG: moved {len(extracted)} block(s) into a trailing content block"
+            f"📋 RAG: moved {len(extracted)} block(s) into a trailing content block "
+            f"(found via {'metadata' if rag_prefix is not None else 'template pattern'})"
         )
         return True
 

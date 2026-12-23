@@ -4,7 +4,7 @@ id: anthropic_new
 author: Podden (https://github.com/Podden/)
 github: https://github.com/Podden/openwebui_anthropic_api_manifold_pipe
 original_author: Balaxxe (Updated by nbellochi)
-version: 0.11.3
+version: 0.12.0
 license: MIT
 requirements: pydantic>=2.0.0, anthropic~=2.7, pillow-heif>=0.18.0
 environment_variables:
@@ -37,31 +37,36 @@ Supports:
 - Programmatic Tool Calling (tools callable from code execution)
 - Server-side fallback on safety refusals
 
-Changelog (older versions: CHANGELOG.md in the repository):
-v0.11.3
-- Images a local tool returns as base64 data URIs reach the model. OpenWebUI moves them out of the tool result before the pipe sees it ("[image]" on 0.12 and 0.13, "Image file read successfully." on older versions), so Claude got the placeholder only. They now go into the tool result as image blocks; the chat shows them as before. A tool called from code execution (programmatic tool calling) keeps the text, the API takes no images there (#61, reported by @SPI-git-devel).
-- LEGACY_CHAT_MIGRATION includes chats made through workspace models (Workspace > Models) whose base model is one of the pipe's models. OpenWebUI stores the workspace model's id on those messages, so the migration found 0 chats there. If a dry run already wrote `anthropic_pipe_legacy_migration_<id>.dryrun.json` to OpenWebUI's data directory, delete it to run it again (#60, reported by @MarshalX).
+Changelog (older versions: README.md in the repository):
+v0.12.0 (OpenWebUI 0.14.3; 0.13 keeps working)
+- Claude Opus 5.6 and Sonnet 5.6: model data, prices, advisor pairs and refusal fallbacks. Both reject a request whose system prompt, tools or older messages changed since a thinking block was signed; the pipe tells the API to drop such blocks instead. Neither accepts a forced tool: with the Web Search button on, Claude decides itself whether to search. With thinking off they run at effort low.
+- New valve NEWEST_MODELS (off by default): adds one entry each for the newest Opus, Sonnet, Haiku and Fable. Icon, filters, access and position are set once and stay when a new model comes out. Behaviour and price change with the model behind the entry.
+- New toggle filter "Anthropic Effort": pick the effort level from the chat input. It turns thinking on.
+- THINKING_DISPLAY has a new option "titles": short titles of the thinking steps as status line.
+- Chats with an attached file keep their prompt cache from the second message on. OpenWebUI 0.14 removes its file list from the text it reports, so the pipe moved the list and the cached prefix changed.
+- Open Terminal: commands may run as long as their own `wait` allows (300 s by default) instead of being cut after TOOL_CALL_TIMEOUT. Background commands on OpenWebUI 0.14 are reported once, not twice. ask_user, delegate_task and run_program have no pipe timeout.
+- Tools: OpenWebUI 0.14's new builtin tools are known to tool search, wrong arguments to a builtin return OpenWebUI's error text, and a tool the admin switched off for a model can no longer be reached through the fallback.
+- The Web Search button forces a search again when thinking is off (Opus 5, Sonnet 5, Haiku 5.5). With thinking on, and on models that reject a forced tool (Opus 5.5 / 5.6, Sonnet 5.5 / 5.6, Fable and Mythos 5.1 / 5.2), Claude decides itself.
+- Files API mode (toggle or USE_FILES_API) uploads every attached file, not only those with "Use Full Document", and keeps the upload in its message on later turns. No more 400 when OpenWebUI adds its skills list; a failed upload shows a notification. With the USE_FILES_API valve the file's text no longer goes out as well: Claude reads the file in its container.
+- Attached files are only read if the user may read them, by OpenWebUI's own rule (owner, admin, or shared with the user). Until now a file id from the client was enough. A refused file is left out and the user is told.
+- Security: a code execution container is only reused by the user and API key it was started for, for 29 days. The marker in the chat is signed with WEBUI_SECRET_KEY; before, a cloned chat led into the container of the original author. Running chats start one new container; without WEBUI_SECRET_KEY every turn does.
+- Several tool calls one after the other in one code execution script work. Before, the same request was repeated until MAX_TOOL_CALLS.
+- Later turns keep a script whose calls finished one after the other, with its results. OpenWebUI dropped it from the history.
+- After an update or restart the pipe loads the model data with the first message. Before, programmatic tool calling stayed off until somebody opened the model list.
+- Fixed a 400 ("tool_use ids were found without tool_result blocks") when Claude called a tool from code execution while a web search ran in the same answer.
+- Sonnet 5.5 and Haiku 5.5 sometimes put all tool arguments under one extra `params` key. The pipe unwraps them, so the call no longer fails and costs another round.
+- Audio and video attachments reach Claude as their stored transcript, or as a clear note if there is none.
+- The pipe waits about 1, 2 and 4 seconds between its own retries when Anthropic is overloaded or the connection fails; before, they followed each other without a pause.
+- An unknown stop reason ends the answer and keeps its text. A retry after a broken stream keeps the text of earlier rounds.
+- LEGACY_CHAT_MIGRATION is skipped on OpenWebUI below 0.12.2: version 0.11.0 replaces the whole chat when the pipe writes it back.
 
-v0.11.2
-- WEB_SEARCH now means: Anthropic web search replaces OpenWebUI's search_web / fetch_url. While web_search / web_fetch go out, OpenWebUI's two tools are dropped from the request. New valve CODE_EXECUTION (on by default) does the same for the Code Interpreter button: it turns on Anthropic code execution instead of OpenWebUI's execute_code, and the pyodide note OpenWebUI appends to the system prompt for its tool is removed.
-- The Web Search and Code Interpreter buttons work without the Companion Filter: the pipe reads them itself. The filter is only needed with function calling set to "legacy".
-- The model's Builtin Tools switches apply: with Web Search off the model gets neither web_search nor web_fetch (even with WEB_SEARCH on or the web search toggle), with Code Interpreter off no code execution on request. Files API uploads and programmatic tool calling still turn code execution on, they need it.
-- A chat started with another model can carry its calls to search_web or OpenWebUI's call_tool. Claude copied them, got "not available ... not configured" and answered without searching. A call to a replaced tool now gets "Use the 'web_search' tool instead" (only when that tool is in the request), a call_tool the request does not offer says to call tools by name.
+v0.11.7
+- New valve MODEL_FILTER: narrows the model list the pipe shows in OpenWebUI. Comma-separated ids or patterns (* ? [), case-insensitive; a leading ! hides matches, e.g. `!claude-*-4-*, !claude-opus-5` keeps every model except the 4.x generation and Opus 5. Applies to ENABLED_MODELS too; empty shows all models as before. A hidden model is gone from OpenWebUI as a whole: an old chat on it continues with another model without a notice (OpenWebUI 0.14.3), and the API answers "Model not found", until it is listed again.
 
-v0.11.1
-- Claude Fable 5.2 and Mythos 5.2: model data, prices ($8 / $40 per MTok, fast mode $16 / $80) and fast mode, which needs no beta header there. Thinking cannot be switched off on them; with the thinking toggle off the pipe sends effort `low`, as on Opus 5.5.
-- Advisor pairs follow Anthropic's current table: Fable 5.2 can advise every model, a Fable 5.2 chat model takes only Fable / Mythos 5.2, Opus 5.5 gets an advisor (the tool was skipped there before), and Sonnet 4.6 / 5 / 5.5, Haiku 5.5 and Opus 4.6 are selectable advisors. An invalid pair still falls back to the strongest valid advisor.
-- New valve ENABLE_MESSAGE_THREADS (beta, off by default): inside a tool loop the pipe sends only the new tool results instead of the whole conversation on every request, so requests get smaller. Measured with about 25k tokens of context it is not faster, and after a web search the next request writes the search result to the cache again (an API-side miss, reported to Anthropic), so it stays off unless your loops are long and search-free. Anthropic holds the conversation in memory for up to an hour (not eligible for zero data retention). Not used together with compaction; any thread error falls back to full requests.
-- OpenWebUI 0.13 puts the skill list, memories and attached knowledge after the user's message as hidden tool results. The pipe took that tool result for the user's message: retrieved file context (RAG) ended up inside the cached prefix, so every follow-up in a chat with files re-wrote the conversation instead of reading it from the prompt cache, and a newly attached full-context file was placed on the tool result. Both now go by the message the user wrote. OpenWebUI 0.12 behaves as before.
-- OpenWebUI 0.13: Tool Call Labels show on the pipe's tool calls, and the label and approval fields OpenWebUI adds to tool schemas no longer reach the tool. Tool permission mode "Auto" is honoured: a tool runs unasked only when the model marks the call as needing no approval, otherwise the pipe asks.
-- The chat migration from 0.11.0 (LEGACY_CHAT_MIGRATION) stopped with an error on OpenWebUI 0.12.4 and newer, which renamed a database call; neither the dry run nor `on` did anything there. It runs again; chatting was not affected.
-- OpenWebUI 0.13.1 Tool Search: `call_tool` now takes a batch (`calls`: list of tool_name + params). The pipe only knew the single-call form, so every deferred tool failed with "call_tool requires tool_name and params". The calls run in order; each shows as its own tool with its own result and card, as in OpenWebUI's own loop, while the API gets one call with one combined result, so the replay and the prompt cache are unchanged. OpenWebUI 0.13.0 and older keep the single-call form.
-- Tool Rich UI (HTML cards such as a weather widget) shows again in chats with output items: the embeds and files a tool returns now sit on its result item, as OpenWebUI's own connections store them. Since 0.11.0 they were dropped there.
-- OpenWebUI Tool Search: the call shows as the tool it ran (e.g. get_weather) instead of a hidden call_tool, like OpenWebUI's own loop; the replay still sends the API's call_tool.
-- Tool calls carry started_at / ended_at / duration. OpenWebUI's Stop handling uses them to tell "outcome unknown" from "not executed", its analytics show the time.
-- Without the token display (SHOW_TOKEN_COUNT `Off`) a turn ends without the "✅ Response Complete" line, like OpenWebUI's own connections. OpenWebUI's own finished statuses (e.g. retrieved sources), notices and a web search's source list stay visible.
-- Number valves show as sliders on OpenWebUI 0.12.5+ (thinking budget, max uses, retries).
-- Cache diagnostics goes out without its beta header (generally available). Requirement raised to `anthropic~=2.7`; OpenWebUI installs it when it loads the pipe.
+v0.11.6
+- Files OpenWebUI puts into the prompt whole are cached: those chosen with "Use Full Document" as before, and now also those under OpenWebUI's full-text threshold (Admin > Documents > Full Text Threshold), recognised from the sources OpenWebUI reports. They were re-sent uncached on every turn.
+- With "Always use full context" (Admin > Documents) on, each attached file goes as its stored text in one cached block instead of all its chunks uncached on every turn. PDFs stay text there: native upload is still the "Use Full Document" click, so a long book does not hit the API's 100-page limit for native PDFs.
+- A file keeps the form of its first turn (native PDF or text) for the whole chat. Switching USE_PDF_NATIVE_UPLOAD mid-chat sent a "Use Full Document" PDF twice, as document and as text.
 
 """
 
@@ -71,13 +76,17 @@ import base64
 import traceback
 import inspect
 import hashlib
+import hmac
+import fnmatch
 from datetime import datetime
+from types import SimpleNamespace
 from collections.abc import Awaitable
 import asyncio
 import contextvars
 import html
 import json
 import logging
+import random
 import time
 from dataclasses import dataclass, field
 from urllib.parse import quote, unquote
@@ -119,7 +128,10 @@ PATTERN_EMPTY_CONTEXT = re.compile(r"<context>\s*</context>", flags=re.DOTALL)
 
 PATTERN_SOURCE_TAGS = re.compile(r"<source[^>]*>.*?</source>", flags=re.DOTALL)
 
-PATTERN_RAG_MESSAGE = re.compile(r"### Task:.*?<context>.*?</context>", re.DOTALL)
+PATTERN_RAG_MESSAGE = re.compile(
+    r"(?:### Task:|Answer the user's message using the sources inside <context>).*?<context>.*?</context>",
+    re.DOTALL,
+)
 
 PATTERN_TOOL_CALLS_DETAILS = re.compile(
     r'\n?<details type="tool_calls"(?![^>]*data-payload-b64=)[^>]*>.*?</details>\n?',
@@ -177,34 +189,53 @@ ANTHROPIC_SERVER_TOOL_NAMES = [
 
 OPENWEBUI_BUILTIN_TOOL_NAMES = [
     "add_memory", "ask_user", "calculate_timestamp", "create_automation",
-    "create_calendar_event", "create_tasks", "delegate_task",
+    "create_calendar_event", "create_tasks", "create_tool", "delegate_task",
     "delete_automation", "delete_calendar_event", "delete_memory",
     "edit_image", "execute_code", "fetch_url", "generate_image",
-    "get_current_timestamp", "grep_chat_files", "grep_knowledge_files",
+    "generate_video", "get_current_timestamp", "grep_chat_files",
+    "grep_knowledge_files", "grep_skill_files",
     "list_automations", "list_chat_files", "list_knowledge",
     "list_knowledge_bases", "list_memories", "list_memory_paths",
     "notify", "query_chat_files", "query_knowledge_bases",
-    "query_knowledge_files", "read_memory_path", "replace_memory_content",
-    "replace_note_content", "search_calendar_events",
+    "query_knowledge_files", "read_memory_path", "render_visualization",
+    "replace_memory_content", "replace_note_content", "search_calendar_events",
     "search_channel_messages", "search_channels", "search_chats",
     "search_knowledge_bases", "search_knowledge_files", "search_memories",
-    "search_notes", "search_web", "timer", "toggle_automation",
+    "search_notes", "search_users", "search_web", "send_message", "timer",
+    "toggle_automation",
     "update_automation", "update_calendar_event", "update_memory",
     "update_task", "view_channel_message", "view_channel_thread",
     "view_chat", "view_file", "view_knowledge_file", "view_note",
     "view_skill", "read_skill_file", "create_skill", "update_skill_files",
     "write_note",
 
+    "list_calendars", "manage_artifact", "manage_automation",
+    "manage_calendar_event", "manage_canvas", "manage_model", "manage_note",
+    "manage_task", "manage_tool", "run_program", "search_artifacts",
+    "search_canvases", "search_tasks", "write_todos",
+
     "kb_exec",
     "display_file", "get_process_status", "glob_search", "grep_search",
     "kill_process", "list_files", "list_processes", "read_file",
     "replace_file_content", "run_command", "send_process_input",
-    "write_file",
+    "write_file", "match_files", "search_files", "read_user_terminal",
+    "send_user_terminal_input",
 ]
 
-DEFAULT_TOOL_SEARCH_EXCLUDE_TOOLS = (
-    ANTHROPIC_SERVER_TOOL_NAMES + OPENWEBUI_BUILTIN_TOOL_NAMES
-)
+OPENWEBUI_DEFERRABLE_BUILTIN_TOOL_NAMES = frozenset({"manage_artifact", "manage_canvas"})
+
+DEFAULT_TOOL_SEARCH_EXCLUDE_TOOLS = ANTHROPIC_SERVER_TOOL_NAMES + [
+    n for n in OPENWEBUI_BUILTIN_TOOL_NAMES if n not in OPENWEBUI_DEFERRABLE_BUILTIN_TOOL_NAMES
+]
+
+OPENWEBUI_BUILTIN_TOOL_NAMES_SINCE_0_11_4 = frozenset({
+    "create_tool", "generate_video", "grep_skill_files", "render_visualization",
+    "search_users", "send_message", "match_files", "search_files",
+    "read_user_terminal", "send_user_terminal_input",
+    "list_calendars", "manage_automation", "manage_calendar_event",
+    "manage_model", "manage_note", "manage_task", "manage_tool", "run_program",
+    "search_artifacts", "search_canvases", "search_tasks", "write_todos",
+})
 
 OWUI_SEARCH_TOOL_NAME = "search_tools"
 OWUI_CALL_TOOL_NAME = "call_tool"
@@ -392,14 +423,6 @@ class EncryptedStr(str):
         )
 
 try:
-    from open_webui.utils.tools import get_builtin_tools
-
-    BUILTIN_TOOLS_AVAILABLE = True
-except ImportError:
-    get_builtin_tools = None
-    BUILTIN_TOOLS_AVAILABLE = False
-
-try:
     from open_webui.config import CODE_INTERPRETER_PYODIDE_PROMPT
 except ImportError:
     CODE_INTERPRETER_PYODIDE_PROMPT = ""
@@ -477,6 +500,7 @@ class ThinkingState:
     last_block: str = ""
 
     def reset_for_retry(self) -> None:
+        self.is_active = False
         self.message = ""
         self.signature = ""
         self.start_time = None
@@ -510,6 +534,20 @@ class ToolUseState:
         self.progress_blocks = {}
         self.api_passthrough = False
         self.programmatic_ids = set()
+
+    def cancel_running(self) -> None:
+        for task in self.running_tasks:
+            if not task.done():
+                task.cancel()
+
+    def reset_for_retry(self, passthrough_mark: int = 0) -> None:
+        self.cancel_running()
+        self.reset_for_iteration()
+        self.tools_buffer = ""
+        self.input_buffer = ""
+        del self.passthrough_calls[passthrough_mark:]
+        if not self.passthrough_calls:
+            self.text_before_passthrough = None
 
 @dataclass
 class ServerToolState:
@@ -596,6 +634,8 @@ class PipeRequestContext:
     builtin_tools: Dict[str, Any] = field(default_factory=dict)
     api_tool_names: List[str] = field(default_factory=list)
     offered_tool_names: set = field(default_factory=set)
+
+    offline_machines: Dict[str, str] = field(default_factory=dict)
     api_key: str = ""
 
     persisted_at: float = 0.0
@@ -680,6 +720,17 @@ class PipeRequestContext:
 
     def text(self) -> str:
         return "".join(self.final_message)
+
+PERMITTED_REFUSAL_FALLBACKS = {
+    "claude-fable-5-2": ("claude-fable-5-1", "claude-opus-5", "claude-opus-4-8"),
+    "claude-fable-5-1": ("claude-opus-5", "claude-opus-4-8"),
+    "claude-fable-5": ("claude-opus-5", "claude-opus-4-8"),
+    "claude-opus-5-6": ("claude-opus-5-5", "claude-opus-5", "claude-opus-4-8"),
+    "claude-opus-5-5": ("claude-opus-5", "claude-opus-4-8"),
+    "claude-opus-5": ("claude-opus-4-8",),
+    "claude-sonnet-5-6": ("claude-sonnet-5-5", "claude-sonnet-5"),
+    "claude-sonnet-5-5": ("claude-sonnet-5",),
+}
 
 async def create_request_payload(
     pipe,
@@ -779,10 +830,19 @@ async def create_request_payload(
             )
 
         thinking_display = __user__["valves"].THINKING_DISPLAY
-        if thinking_display in ("omitted", "summarized", "updates"):
+        if thinking_display in ("omitted", "summarized", "updates", "titles"):
             thinking_config["display"] = thinking_display
 
+        if model_info.get("prefix_check_enforced") and thinking_config["type"] == "adaptive":
+            thinking_config["block_binding"] = {"prefix_mismatch_behavior": "drop_block"}
+
         payload["thinking"] = thinking_config
+    elif model_info.get("prefix_check_enforced"):
+
+        payload["thinking"] = {
+            "type": "adaptive",
+            "block_binding": {"prefix_mismatch_behavior": "drop_block"},
+        }
     elif model_info.get("thinking_on_by_default"):
 
         off_type = model_info.get("thinking_off_type", "disabled")
@@ -797,19 +857,32 @@ async def create_request_payload(
             effort_config = {"effort": "high"}
 
     raw_messages = body.get("messages", []) or []
+    refused_files: set = set()
+    __files__, _ = await pipe._drop_unreadable_files(__files__, [], __user__, status, refused_files)
+    await pipe._replace_media_parts(raw_messages, __metadata__, __user__, __files__, status)
 
     system_messages, processed_messages, previous_marker_metadata = (
-        pipe._convert_messages_to_claude_format(raw_messages)
+        pipe._convert_messages_to_claude_format(raw_messages, __metadata__)
+    )
+    _, previous_marker_metadata = await pipe._drop_unreadable_files(
+        [], previous_marker_metadata, __user__, status, refused_files
     )
     new_marker_metadata: List[str] = []
 
     previous_container_id = None
+    container_since = None
     for metadata_entry in previous_marker_metadata:
 
         parts = metadata_entry.split(":", 2)
         if len(parts) >= 3 and parts[1] == "container_id":
-            previous_container_id = unquote(parts[2])
-            logger.debug(f"📦 Restored container_id from marker: {previous_container_id}")
+            own_container_id = pipe._own_container_id(__user__, unquote(parts[2]))
+            if own_container_id:
+                if own_container_id != previous_container_id:
+                    container_since = int(parts[0])
+                previous_container_id = own_container_id
+                logger.debug(f"📦 Restored container_id from marker: {previous_container_id}")
+            else:
+                logger.info("📦 Ignored a container marker that is unsigned, too old or not this user's")
 
     has_files_api_uploads = False
     user_valves_for_features = __user__["valves"]
@@ -840,64 +913,45 @@ async def create_request_payload(
             "Enable OpenWebUI Files support or disable Files API mode for this request."
         )
 
+    other_files, other_markers = __files__, previous_marker_metadata
+    if use_files_api and FILES_AVAILABLE and (
+        __files__ or any(e.split(":", 2)[1:2] == ["upload"] for e in previous_marker_metadata)
+    ):
+        upload_blocks, new_marker_metadata, uploaded = await pipe._process_files_api_data(
+            __files__, __event_emitter__, processed_messages, previous_marker_metadata, raw_messages,
+            user=__user__, container_since=container_since,
+        )
+        if uploaded:
+            has_files_api_uploads = True
+            pipe._insert_file_blocks(processed_messages, upload_blocks)
+            pipe._remove_specific_sources_from_rag_message(processed_messages, list(uploaded.values()))
+            other_files = [f for f in __files__ or [] if f.get("id") not in uploaded]
+            other_markers = [
+                e for e in previous_marker_metadata
+                if unquote(e.split(":", 2)[-1]).partition(":")[0] not in uploaded
+            ]
+
     has_prior_pdf_markers = any(
         len(e.split(":", 2)) >= 3 and e.split(":", 2)[1] == "pdf"
-        for e in (previous_marker_metadata or [])
+        for e in (other_markers or [])
     )
 
-    if __files__ and use_files_api and FILES_AVAILABLE:
+    native_pdf_ids: set = set()
 
-        blocks_by_user_msg, uploaded_filenames = await pipe._process_files_api_data(
-            __files__, __event_emitter__, processed_messages
-        )
-        if blocks_by_user_msg:
-            has_files_api_uploads = True
+    if __user__["valves"].USE_PDF_NATIVE_UPLOAD and (other_files or has_prior_pdf_markers):
 
-            user_msg_num = 0
-            for i, msg in enumerate(processed_messages):
-                if msg["role"] == "user" and user_msg_num in blocks_by_user_msg:
-
-                    if isinstance(msg["content"], str):
-                        msg["content"] = [{"type": "text", "text": msg["content"]}]
-                    msg["content"] = blocks_by_user_msg[user_msg_num] + msg["content"]
-                if msg["role"] == "user":
-                    user_msg_num += 1
-
-            if uploaded_filenames:
-                logger.debug(f"📋 RAG: Removing {len(uploaded_filenames)} file source(s) from RAG")
-                pipe._remove_specific_sources_from_rag_message(processed_messages, uploaded_filenames)
-
-    elif __user__["valves"].USE_PDF_NATIVE_UPLOAD and (__files__ or has_prior_pdf_markers):
-
-        native_pdf_filenames = list(dict.fromkeys(
-            file.get("name")
-            for file in (__files__ or [])
-            if (
-                file.get("type") == "file"
-                and file.get("context") == "full"
-                and file.get("name", "").lower().endswith(".pdf")
-            )
-            and file.get("name")
-        ))
-        pdf_blocks_by_user_msg, new_marker_metadata = (
+        native_pdfs = pipe._native_pdf_ids(other_files, other_markers)
+        native_pdf_ids = set(native_pdfs)
+        native_pdf_filenames = list(dict.fromkeys(n for n in native_pdfs.values() if n))
+        pdf_blocks_by_user_msg, pdf_markers = (
             await pipe._get_full_context_pdfs(
-                __files__, previous_marker_metadata, processed_messages, raw_messages
+                other_files, other_markers, processed_messages, raw_messages,
+                native_pdf_ids=native_pdf_ids, user=__user__,
             )
         )
+        new_marker_metadata.extend(pdf_markers)
         if pdf_blocks_by_user_msg:
-            user_msg_num = 0
-            for msg in processed_messages:
-                if msg["role"] == "user":
-                    if user_msg_num in pdf_blocks_by_user_msg:
-                        if isinstance(msg["content"], str):
-                            msg["content"] = [
-                                {"type": "text", "text": msg["content"]}
-                            ]
-                        msg["content"] = (
-                            pdf_blocks_by_user_msg[user_msg_num]
-                            + msg["content"]
-                        )
-                    user_msg_num += 1
+            pipe._insert_file_blocks(processed_messages, pdf_blocks_by_user_msg)
 
         if native_pdf_filenames:
             logger.debug(
@@ -907,40 +961,30 @@ async def create_request_payload(
                 processed_messages, native_pdf_filenames
             )
 
-    if not has_files_api_uploads:
-        (
-            full_ctx_blocks_by_user_msg,
-            full_ctx_markers,
-            full_ctx_filenames,
-        ) = await pipe._get_full_context_texts(
-            __files__,
-            previous_marker_metadata,
-            processed_messages,
-            raw_messages,
-            exclude_pdfs=bool(__user__["valves"].USE_PDF_NATIVE_UPLOAD),
+    (
+        full_ctx_blocks_by_user_msg,
+        full_ctx_markers,
+        full_ctx_filenames,
+    ) = await pipe._get_full_context_texts(
+        other_files,
+        other_markers,
+        processed_messages,
+        raw_messages,
+        exclude_pdfs=False,
+        full_text_ids=await pipe._full_text_file_ids(other_files, __metadata__, __user__),
+        native_pdf_ids=native_pdf_ids,
+        user=__user__,
+    )
+    if full_ctx_blocks_by_user_msg:
+        pipe._insert_file_blocks(processed_messages, full_ctx_blocks_by_user_msg)
+        new_marker_metadata.extend(full_ctx_markers)
+    if full_ctx_filenames:
+        logger.debug(
+            f"📋 RAG: Removing {len(full_ctx_filenames)} full-context source(s) from RAG"
         )
-        if full_ctx_blocks_by_user_msg:
-            user_msg_num = 0
-            for msg in processed_messages:
-                if msg["role"] == "user":
-                    if user_msg_num in full_ctx_blocks_by_user_msg:
-                        if isinstance(msg["content"], str):
-                            msg["content"] = [
-                                {"type": "text", "text": msg["content"]}
-                            ]
-                        msg["content"] = (
-                            full_ctx_blocks_by_user_msg[user_msg_num]
-                            + msg["content"]
-                        )
-                    user_msg_num += 1
-            new_marker_metadata.extend(full_ctx_markers)
-        if full_ctx_filenames:
-            logger.debug(
-                f"📋 RAG: Removing {len(full_ctx_filenames)} full-context source(s) from RAG"
-            )
-            pipe._remove_specific_sources_from_rag_message(
-                processed_messages, full_ctx_filenames
-            )
+        pipe._remove_specific_sources_from_rag_message(
+            processed_messages, full_ctx_filenames
+        )
 
     tools_list, api_tool_names = pipe._convert_tools_to_claude_format(
         __tools__, body, actual_model_name, __user__, __metadata__
@@ -1000,9 +1044,7 @@ async def create_request_payload(
             "or attach the Companion Filter so OpenWebUI code_interpreter requests set activate_code_execution_tool."
         )
 
-    user_valves = __user__.get("valves") if __user__ else None
-    user_api_key = getattr(user_valves, "ANTHROPIC_API_KEY", "") if user_valves else ""
-    api_key = user_api_key.strip() if user_api_key and user_api_key.strip() else pipe.valves.ANTHROPIC_API_KEY
+    api_key = pipe._effective_api_key(__user__)
 
     headers = {
         "x-api-key": api_key,
@@ -1089,8 +1131,13 @@ async def create_request_payload(
     if payload.get("speed") == "fast" and model_info.get("fast_mode_beta"):
         beta_headers.append("fast-mode-2026-02-01")
 
-    if (payload.get("thinking") or {}).get("display") == "updates":
+    _thinking = payload.get("thinking") or {}
+    if _thinking.get("display") == "updates":
         beta_headers.append("thinking-display-updates-2026-08-18")
+    elif _thinking.get("display") == "titles":
+        beta_headers.append("thinking-display-titles-2026-12-01")
+    if "block_binding" in _thinking:
+        beta_headers.append("thinking-binding-controls-2026-08-01")
 
     fallback_mode = getattr(pipe.valves, "REFUSAL_FALLBACK", "off")
     if (
@@ -1099,6 +1146,13 @@ async def create_request_payload(
         and model_info.get("supports_refusal_fallback", True)
     ):
         beta_headers.append("server-side-fallback-2026-07-01")
+        if fallback_mode != "default" and fallback_mode not in PERMITTED_REFUSAL_FALLBACKS.get(
+            pipe._normalize_model_name(actual_model_name), ()
+        ):
+            logger.info(
+                f"Refusal fallback '{fallback_mode}' is not permitted for {actual_model_name}, using 'default'"
+            )
+            fallback_mode = "default"
 
         _fallbacks = (
             "default" if fallback_mode == "default" else [{"model": fallback_mode}]
@@ -1150,15 +1204,20 @@ async def create_request_payload(
 
     if __metadata__.get("web_search_enforced"):
 
-        has_web_search = any(t.get("name") == "web_search" for t in tools_list)
-        if has_web_search:
-            if "thinking" not in payload and not model_info.get("supports_forced_tool_choice", True):
+        web_search_tool = next((t for t in tools_list if t.get("name") == "web_search"), None)
+
+        thinking_off = payload.get("thinking", {}).get("type", "disabled") == "disabled"
+        if web_search_tool:
+            if thinking_off and not model_info.get("supports_forced_tool_choice", True):
                 payload["tool_choice"] = {"type": "auto"}
                 logger.info(
                     f"{actual_model_name} rejects forced tool_choice - web_search added but not enforced (tool_choice=auto)"
                 )
-            elif "thinking" not in payload:
+            elif thinking_off:
 
+                if web_search_tool["type"] == "web_search_20260209":
+
+                    web_search_tool["allowed_callers"] = ["direct", "code_execution_20260120"]
                 payload["tool_choice"] = {"type": "tool", "name": "web_search"}
                 logger.debug("Enforcing web_search via tool_choice")
             else:
@@ -1274,7 +1333,8 @@ async def create_request_payload(
             system_messages = [_tool_search_nudge]
 
     _tool_names = {_t.get("name") for _t in tools_list if isinstance(_t, dict)}
-    if (__metadata__ or {}).get("terminal_id") and "code_execution" in _tool_names:
+    _md = __metadata__ or {}
+    if (_md.get("machine_id") or _md.get("terminal_id")) and "code_execution" in _tool_names:
         _terminal_hint = {
             "type": "text",
             "text": (
@@ -1570,8 +1630,8 @@ class StatusEmitter:
     async def waiting(self) -> None:
         await self.emit("Waiting for response...", hidden=False, force=True)
 
-    async def thinking(self) -> None:
-        await self.emit("💭 Thinking...")
+    async def thinking(self, title: str = "") -> None:
+        await self.emit(f"💭 {title}" if title else "💭 Thinking...")
 
     async def responding(self) -> None:
         await self.emit("Responding...")
@@ -1682,6 +1742,10 @@ async def handle_thinking_delta(delta: Any, ctx: Any) -> None:
         await ctx.update_content_block(thinking.last_block, formatted, progress=True)
         thinking.last_block = formatted
 
+        title = thinking_text.strip()
+        if title and getattr((ctx.user or {}).get("valves"), "THINKING_DISPLAY", None) == "titles":
+            await ctx.status.thinking(title)
+
 def handle_signature_delta(delta: Any, ctx: Any) -> None:
     ctx.state.thinking.signature += getattr(delta, "signature", "") or ""
 
@@ -1729,26 +1793,107 @@ async def handle_compaction_block_stop(ctx: Any) -> None:
     logger.info("Compaction summary complete: %d chars", len(content))
     await ctx.status.activity(f"📦 Context compacted ({len(content)} chars summary)")
 
-def _filter_tool_args(tool_entry: Any, args: dict) -> dict:
+OWUI_WAITING_TOOL_IDS = frozenset({"builtin:ask_user", "builtin:delegate_task", "builtin:run_program"})
+UPLOADED_FILE_PATH_RE = re.compile(r"/api/v1/files/.*|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", re.DOTALL)
+
+def _machine_wait_limit(name: str, args: Any, tool: Any) -> float:
+    tool_id = str((tool or {}).get("tool_id") or "")
+    if name not in ("run_command", "get_process_status") or not tool_id.startswith(("machine:", "terminal:")):
+        return 0
+    try:
+        wait = float(args["wait"])
+    except (KeyError, TypeError, ValueError):
+        wait = 300
+    return min(max(wait, 0), 300) + 15
+
+class MachineOffline(Exception):
+
+    pass
+
+async def _run_tool(tool: dict, args: dict, offline: dict) -> Any:
+    tool_id = tool.get("tool_id")
+    if tool_id in offline:
+        raise MachineOffline(offline[tool_id])
+    result = await tool["callable"](**args)
+    if tool.get("type") in ("terminal", "external") and isinstance(result, tuple) and len(result) == 2:
+        body, headers = result
+        if headers is None and isinstance(body, dict) and body.get("code") == "tether_unavailable":
+            offline[tool_id] = (
+                f"The computer is offline ({body.get('error')}). "
+                "Do not call its tools again in this reply; answer without them."
+            )
+            raise MachineOffline(offline[tool_id])
+    return result
+
+def _guard_tools(tools: dict, offline: dict) -> dict:
+    return {
+        name: {**tool, "callable": lambda _tool=tool, **args: _run_tool(_tool, args, offline)}
+        for name, tool in tools.items()
+        if isinstance(tool, dict) and tool.get("callable")
+    }
+
+def _prepare_tool_call(name: str, tool: dict, args: Any) -> tuple[dict, dict, str | None]:
+    args = args if isinstance(args, dict) else {}
+    if (
+        name == "display_file"
+        and tool.get("type") == "terminal"
+        and UPLOADED_FILE_PATH_RE.fullmatch(str(args.get("path", "")))
+    ):
+
+        if not tool.get("file_tool"):
+            return tool, args, "Error: Uploaded file display is not available."
+        tool = tool["file_tool"]
+    args, error = _filter_tool_args(tool, args)
+    return tool, args, error
+
+def _unwrap_params(tool_entry: Any, args: Any) -> Any:
+    entry = tool_entry if isinstance(tool_entry, dict) else {}
+
+    if not isinstance(args, dict) or [k for k in args if not k.startswith("__")] != ["params"]:
+        return args
+    properties = ((entry.get("spec") or {}).get("parameters") or {}).get("properties")
+    if not isinstance(properties, dict):
+        return args
+    if "params" in properties and entry.get("tool_id") != f"builtin:{OWUI_CALL_TOOL_NAME}":
+        return args
+    inner = args["params"]
+    if isinstance(inner, str):
+        try:
+            inner = json.loads(inner)
+        except ValueError:
+            return args
+    if not isinstance(inner, dict):
+        return args
+    return {**inner, **{k: v for k, v in args.items() if k != "params"}}
+
+def _filter_tool_args(tool_entry: Any, args: dict) -> tuple[dict, str | None]:
     if not isinstance(args, dict) or not args:
-        return args if isinstance(args, dict) else {}
+        return args if isinstance(args, dict) else {}, None
+    if isinstance(tool_entry, dict) and tool_entry.get("type") == "mcp":
+        return args, None
     spec = (tool_entry or {}).get("spec") if isinstance(tool_entry, dict) else None
     if not isinstance(spec, dict):
-        return args
+        return args, None
     params = spec.get("parameters")
     if not isinstance(params, dict) or not isinstance(params.get("properties"), dict):
 
-        return args
+        return args, None
     allowed = params["properties"].keys()
     kept = {k: v for k, v in args.items() if k in allowed}
     dropped = [k for k in args if k not in allowed]
+    unknown = [k for k in dropped if not k.startswith("__")]
+    if unknown and tool_entry.get("type") == "builtin":
+        return kept, (
+            f"Error: {spec.get('name', '?')} does not take {', '.join(unknown)}. "
+            f"Its arguments are: {', '.join(allowed) or 'none'}."
+        )
     if dropped:
         logger.warning(
             "Tool '%s': dropped undeclared argument(s) %s not in its schema",
             spec.get("name", "?"),
             dropped,
         )
-    return kept
+    return kept, None
 
 def _call_tool_error(message: str, offered: set | None) -> str:
     if offered and OWUI_CALL_TOOL_NAME not in offered:
@@ -1765,7 +1910,12 @@ def _resolve_owui_call_tool(
     try:
         if not isinstance(tool_input, dict) or set(tool_input) != {"tool_name", "params"}:
             raise ValueError("call_tool requires tool_name and params.")
-        name = tool_input["tool_name"]
+        name, params = tool_input["tool_name"], tool_input["params"]
+        if name == OWUI_CALL_TOOL_NAME:
+
+            inner = json.loads(params) if isinstance(params, str) and params.strip() else params
+            if isinstance(inner, dict) and set(inner) == {"tool_name", "params"}:
+                name, params = inner["tool_name"], inner["params"]
         if not isinstance(name, str) or not name.strip():
             raise ValueError("tool_name must be a non-empty string.")
         if name in {OWUI_SEARCH_TOOL_NAME, OWUI_CALL_TOOL_NAME}:
@@ -1774,14 +1924,13 @@ def _resolve_owui_call_tool(
             raise ValueError(unavailable_tool_message(name, offered))
         if name not in tools:
             raise ValueError(f'Tool "{name}" is not available. Search for an available tool.')
-        params = tool_input["params"]
         if isinstance(params, str):
             params = json.loads(params) if params.strip() else {}
         if not isinstance(params, dict):
             raise ValueError("params must decode to a JSON object.")
     except (TypeError, ValueError) as error:
         return OWUI_CALL_TOOL_NAME, {}, _call_tool_error(f"Error: {error}", offered)
-    return name, params, None
+    return name, _unwrap_params(tools[name], params), None
 
 def _owui_call_tool_batch(tool_input: Any) -> list | None:
     if isinstance(tool_input, dict) and "calls" in tool_input:
@@ -1797,17 +1946,23 @@ class OwuiToolBatch(list):
             ensure_ascii=False,
         )
 
-async def _run_owui_call_tool_batch(entries: list, tools: dict, offered: set | None = None) -> Any:
+async def _run_owui_call_tool_batch(
+    entries: list, tools: dict, offered: set | None = None, offline: dict | None = None
+) -> Any:
     if not entries:
         return _call_tool_error("Error: call_tool requires a non-empty calls array.", offered)
     if any(not isinstance(e, dict) or set(e) != {"tool_name", "params"} for e in entries):
         return _call_tool_error("Error: Each call requires tool_name and params.", offered)
     batch = OwuiToolBatch()
+    offline = {} if offline is None else offline
     for entry in entries:
         name, params, error = _resolve_owui_call_tool(entry, tools, offered)
         tool = tools.get(name) or {}
         params, labels, _approval = split_owui_call_metadata(params)
+        if not error and tool.get("callable"):
+            tool, params, error = _prepare_tool_call(name, tool, params)
         result = {"tool_name": name if not error else entry["tool_name"],
+                  "tool": tool,
                   "arguments": params if isinstance(params, dict) else {},
                   "labels": labels if tool.get("display_labels") else None,
                   "started_at": time.time()}
@@ -1815,10 +1970,7 @@ async def _run_owui_call_tool_batch(entries: list, tools: dict, offered: set | N
             result.update(status="failed", output=error or f'Error: Tool "{name}" cannot run here.')
         else:
             try:
-                output = await tool["callable"](**_filter_tool_args(tool, params))
-                if isinstance(output, tuple) and output:
-                    output = output[0]
-                result.update(status="completed", output=output)
+                result.update(status="completed", output=await _run_tool(tool, params, offline))
             except Exception as e:
                 result.update(status="failed", output=f"Error: {e}")
         result["ended_at"] = time.time()
@@ -1905,6 +2057,9 @@ async def handle_tool_use_block_stop(ctx: Any) -> None:
     builtin_tools = ctx.builtin_tools
     api_tool_names = ctx.api_tool_names
     offered = getattr(ctx, "offered_tool_names", None) or set()
+    offline = getattr(ctx, "offline_machines", None)
+    if offline is None:
+        offline = {}
     running_tool_tasks = tool_use.running_tasks
     emit_delta = ctx.emit_delta
     emit_event = ctx.event_emitter
@@ -1935,6 +2090,9 @@ async def handle_tool_use_block_stop(ctx: Any) -> None:
         call_tool_error = None
         call_tool_batch = None
         if tools and (tools.get(tool_name) or {}).get("tool_id") == f"builtin:{OWUI_CALL_TOOL_NAME}":
+            unwrapped = _unwrap_params(tools[tool_name], tool_input)
+            if unwrapped is not tool_input:
+                tool_input = tool_call_data["shown_input"] = unwrapped
             call_tool_batch = _owui_call_tool_batch(tool_input)
             if call_tool_batch is not None and len(call_tool_batch) == 1:
                 tool_input, call_tool_batch = call_tool_batch[0], None
@@ -1950,20 +2108,41 @@ async def handle_tool_use_block_stop(ctx: Any) -> None:
                     ctx.items.dispatched(tool_call_data.get("id"), tool_name, tool_input)
 
         tool = tools.get(tool_name) if tools else None
+        if not (tool and tool.get("callable")):
+            tool = builtin_tools.get(tool_name) or tool
+
+        wrapped = False
+        if tool and tool.get("callable") and tool_call_data.get("name") == tool_name:
+            unwrapped = _unwrap_params(tool, tool_input)
+            wrapped = unwrapped is not tool_input
+            tool_input = unwrapped
 
         if isinstance(tool, dict) and (tool.get("display_labels") or tool.get("approval_review")):
             tool_input, labels, approval_required = split_owui_call_metadata(tool_input)
             if tool_call_data.get("name") == tool_name:
-                tool_call_data["input"] = tool_input
+                tool_call_data["input"] = split_owui_call_metadata(tool_call_data.get("input"))[0]
             if tool.get("approval_review"):
                 tool_call_data["approval_required"] = approval_required is not False
             if labels and tool.get("display_labels") and getattr(ctx, "items", None) is not None:
                 ctx.items.call_labels(tool_call_data.get("id"), labels, tool_input)
 
+        if wrapped:
+            tool_call_data["shown_input"] = tool_input
+
         if call_tool_batch is not None:
+
+            batch_calls = [_resolve_owui_call_tool(entry, tools, offered)[:2] for entry in call_tool_batch]
+            machine_wait = sum(_machine_wait_limit(name, args, tools.get(name)) for name, args in batch_calls)
+            batch_timeout = None
+            if any((tools.get(name) or {}).get("tool_id") in OWUI_WAITING_TOOL_IDS for name, _args in batch_calls):
+                batch_timeout = float("inf")
+            elif machine_wait:
+                batch_timeout = pipe.valves.TOOL_CALL_TIMEOUT + machine_wait
             task = asyncio.create_task(
                 pipe._await_tool_task_result(
-                    tool_call_data, _run_owui_call_tool_batch(call_tool_batch, tools, offered)
+                    tool_call_data,
+                    _run_owui_call_tool_batch(call_tool_batch, tools, offered, offline),
+                    timeout_s=batch_timeout,
                 )
             )
             running_tool_tasks.append(task)
@@ -1987,10 +2166,11 @@ async def handle_tool_use_block_stop(ctx: Any) -> None:
             and "run_command" in tools
         ):
             args = tool_input if isinstance(tool_input, dict) else {}
+            tool_call_data["resolved"] = (tool_name, args, {"type": "terminal"})
             task = asyncio.create_task(
                 pipe._await_tool_task_result(
                     tool_call_data,
-                    pipe._dispatch_bash_tool(args, tools, emit_event),
+                    pipe._dispatch_bash_tool(args, _guard_tools(tools, offline), emit_event),
                     timeout_s=pipe.valves.BASH_TOOL_TIMEOUT + 15,
                 )
             )
@@ -2004,10 +2184,11 @@ async def handle_tool_use_block_stop(ctx: Any) -> None:
             and "replace_file_content" in tools
         ):
             args = tool_input if isinstance(tool_input, dict) else {}
+            tool_call_data["resolved"] = (tool_name, args, {"type": "terminal"})
             task = asyncio.create_task(
                 pipe._await_tool_task_result(
                     tool_call_data,
-                    pipe._dispatch_text_editor_tool(args, tools, emit_event),
+                    pipe._dispatch_text_editor_tool(args, _guard_tools(tools, offline), emit_event),
                     timeout_s=pipe.valves.BASH_TOOL_TIMEOUT + 15,
                 )
             )
@@ -2018,29 +2199,23 @@ async def handle_tool_use_block_stop(ctx: Any) -> None:
                 len(running_tool_tasks),
             )
         elif tool and tool.get("callable"):
-            args = _filter_tool_args(tool, tool_input if isinstance(tool_input, dict) else {})
+            tool, args, args_error = _prepare_tool_call(tool_name, tool, tool_input)
+            if args_error:
+
+                async def args_error_result(message=args_error):
+                    return message
+
+                awaitable = args_error_result()
+            else:
+
+                tool_call_data["resolved"] = (tool_name, args, tool)
+                awaitable = _run_tool(tool, args, offline)
             task = asyncio.create_task(
-                pipe._await_tool_task_result(tool_call_data, tool["callable"](**args))
+                pipe._await_tool_task_result(tool_call_data, awaitable, ask=not args_error)
             )
             running_tool_tasks.append(task)
             logger.debug(
-                "🚀 Started immediate execution for user tool '%s' (task #%d)",
-                tool_name,
-                len(running_tool_tasks),
-            )
-        elif tool_name in builtin_tools and builtin_tools[tool_name].get("callable"):
-            args = _filter_tool_args(
-                builtin_tools[tool_name], tool_input if isinstance(tool_input, dict) else {}
-            )
-            task = asyncio.create_task(
-                pipe._await_tool_task_result(
-                    tool_call_data,
-                    builtin_tools[tool_name]["callable"](**args),
-                )
-            )
-            running_tool_tasks.append(task)
-            logger.debug(
-                "🚀 Started immediate execution for builtin tool '%s' (task #%d)",
+                "🚀 Started immediate execution for tool '%s' (task #%d)",
                 tool_name,
                 len(running_tool_tasks),
             )
@@ -2809,6 +2984,8 @@ class ModelPricing:
         "claude-fable-5": {"input": 10.0, "output": 50.0},
         "claude-mythos-5": {"input": 10.0, "output": 50.0},
 
+        "claude-opus-5-6": {"input": 4.0, "output": 20.0, "cache_read": 0.20},
+        "claude-sonnet-5-6": {"input": 2.0, "output": 10.0, "cache_read": 0.10},
         "claude-opus-5-5": {
             "input": 4.0,
             "output": 20.0,
@@ -3045,6 +3222,25 @@ def _new_id(prefix: str) -> str:
 def _clone(value: Any) -> Any:
     return json.loads(json.dumps(value, ensure_ascii=False, default=str))
 
+def without_file_refs(value: Any) -> Any:
+    if isinstance(value, list):
+        return [without_file_refs(v) for v in value if not _is_file_ref(v)]
+    if isinstance(value, dict):
+        return {k: None if _is_file_ref(v) else without_file_refs(v) for k, v in value.items()}
+    return value
+
+def _is_file_ref(value: Any) -> bool:
+    if not isinstance(value, dict):
+        return False
+    source = value.get("source")
+    return value.get("type") == "container_upload" or (isinstance(source, dict) and source.get("type") == "file")
+
+def _is_result_block(block: Any) -> bool:
+    return isinstance(block, dict) and str(block.get("type") or "").endswith("tool_result")
+
+def _is_call_block(block: Any) -> bool:
+    return isinstance(block, dict) and (block.get("type") in (*CALL_BLOCKS, "compaction") or _is_result_block(block))
+
 def result_summary(block: dict) -> str:
     btype = block.get("type", "")
     content = block.get("content")
@@ -3059,7 +3255,9 @@ def result_summary(block: dict) -> str:
         return f"{title or 'Fetched'}: {content.get('url', '')}"
     if isinstance(content, dict) and ("stdout" in content or "stderr" in content):
         text = "\n".join(p for p in (content.get("stdout"), content.get("stderr")) if p)
-        return (text or f"(no output, exit code {content.get('return_code')})")[:SUMMARY_LIMIT]
+
+        empty = "output encrypted by Anthropic" if content.get("encrypted_stdout") else "no output"
+        return (text or f"({empty}, exit code {content.get('return_code')})")[:SUMMARY_LIMIT]
     if btype == "tool_search_tool_result" and isinstance(content, dict):
         names = [r.get("tool_name", "") for r in content.get("tool_references") or [] if isinstance(r, dict)]
         return ", ".join(names) or "No tools found"
@@ -3114,13 +3312,28 @@ class ItemStream:
         self._client_called = False
         self._response = 0
         self._client_responses: set = set()
-        self._attempt: tuple = (0, {}, {})
+        self._last_finished: Optional[str] = None
+        self._attempt: tuple = (0, {}, {}, None)
         self.usage: dict = {}
 
     def _emit(self, event: dict) -> None:
         self.queue.put_nowait(_clone(event))
 
     def _add(self, item: dict) -> int:
+        if item["type"] != "function_call_output" and self._after_output(len(self.items)):
+            for call in self._calls.values():
+                if "output_idx" not in call:
+                    call["output_idx"] = self._append(self._open_output(call))
+        return self._append(item)
+
+    def _after_output(self, idx: int) -> bool:
+        return idx > 0 and self.items[idx - 1].get("type") == "function_call_output"
+
+    def _open_output(self, call: dict) -> dict:
+        return {"id": _new_id("fco"), "type": "function_call_output", "call_id": self.items[call["idx"]]["call_id"],
+                "status": "in_progress", "output": [{"type": "input_text", "text": ""}]}
+
+    def _append(self, item: dict) -> int:
         idx = len(self.items)
         self.items.append(item)
         self._emit({"type": "response.output_item.added", "output_index": idx, "item": item})
@@ -3152,11 +3365,13 @@ class ItemStream:
         self._attempt = (
             len(self.items),
             {cid: dict(call) for cid, call in self._calls.items()},
-            {call["idx"]: _clone(self.items[call["idx"]]) for call in self._calls.values()},
+            {idx: _clone(self.items[idx]) for call in self._calls.values()
+             for idx in (call["idx"], call.get("output_idx")) if idx is not None},
+            self._last_finished,
         )
 
     def rollback(self) -> None:
-        mark, calls, before = self._attempt
+        mark, calls, before, self._last_finished = self._attempt
         for idx in range(mark, len(self.items)):
             self.items[idx] = {"id": self.items[idx].get("id") or _new_id("msg"), "type": "message",
                                "role": "assistant", "status": "completed", "content": []}
@@ -3164,6 +3379,13 @@ class ItemStream:
         for idx, item in before.items():
             if self.items[idx] != item:
                 self.items[idx] = item
+                self._done(idx)
+
+        if self._after_output(mark):
+            waiting = [call for call in calls.values() if "output_idx" not in call]
+            for idx, call in zip(range(mark, len(self.items)), waiting):
+                self.items[idx] = self._open_output(call)
+                call["output_idx"] = idx
                 self._done(idx)
         self._calls = calls
         self._message = None
@@ -3365,15 +3587,25 @@ class ItemStream:
 
         if call.get("after_client"):
             payload["after_client"] = True
+        if "output_idx" in call:
+            if result is not None and not call["client"] and self._last_finished:
+                payload["after"] = self._last_finished
+        elif result is not None:
+            self._last_finished = call_id
         item["status"] = status
         if "started_at" in item:
             item["ended_at"] = time.time()
             item["duration"] = round(item["ended_at"] - item["started_at"], 3)
         item["provider_function"] = {"name": call.get("api_name", item["name"]), "arguments": {ANTHROPIC_KEY: payload}}
         self._done(call["idx"])
-        out = self._add({"id": _new_id("fco"), "type": "function_call_output", "call_id": call_id,
-                         "status": "completed", "output": [{"type": "input_text", "text": text}],
-                         **({"files": files} if files else {}), **({"embeds": embeds} if embeds else {})})
+        output = {"id": _new_id("fco"), "type": "function_call_output", "call_id": call_id,
+                  "status": "completed", "output": [{"type": "input_text", "text": text}],
+                  **({"files": files} if files else {}), **({"embeds": embeds} if embeds else {})}
+        out = call.get("output_idx")
+        if out is None:
+            out = self._add(output)
+        else:
+            self.items[out] = {**output, "id": self.items[out]["id"]}
         self._done(out)
 
     def _inline(self, block: dict) -> None:
@@ -3494,6 +3726,22 @@ def group_item_runs(messages: list[dict]) -> list[dict]:
             grouped.append(msg)
     return grouped
 
+def open_calls_last(content: list[dict]) -> list[dict]:
+    finished = {b.get("tool_use_id") for b in content}
+    hosts = {(b.get("caller") or {}).get("tool_id") for b in content if b.get("type") == "tool_use"} - finished - {None}
+    if not hosts:
+        return content
+
+    nested = {b["id"] for b in content if b.get("id") and (b.get("caller") or {}).get("tool_id") in hosts}
+
+    def rank(block: dict) -> int:
+        if block.get("type") == "tool_use":
+            return 2
+        is_open = block.get("type") == "server_tool_use" and block.get("id") not in finished
+        return int(is_open or block.get("id", block.get("tool_use_id")) in nested)
+
+    return sorted(content, key=rank)
+
 def rebuild_run(messages: list[dict]) -> list[dict]:
     out: list[dict] = []
     current: Optional[list] = None
@@ -3502,11 +3750,13 @@ def rebuild_run(messages: list[dict]) -> list[dict]:
     payloads: dict[str, Optional[dict]] = {}
     dropped: set[str] = set()
     kept: set = set()
+    unanswered = {m["tool_call_id"] for m in messages if m.get("role") == "tool" and m.get("tool_call_id")}
+    late: dict[str, list] = {}
 
     def close() -> None:
         nonlocal current, results
         if current:
-            out.append({"role": "assistant", "content": current})
+            out.append({"role": "assistant", "content": open_calls_last(current)})
         if results:
             out.append({"role": "user", "content": results})
         current, results = None, []
@@ -3520,7 +3770,8 @@ def rebuild_run(messages: list[dict]) -> list[dict]:
                 current, carry = list(carry), []
             for detail in msg.get("reasoning_details") or []:
                 if isinstance(detail, dict) and detail.get("format") == DETAIL_FORMAT and isinstance(detail.get("block"), dict):
-                    current.append(detail["block"])
+                    if detail["block"].get("type") in REASONING_BLOCKS:
+                        current.append(detail["block"])
             text = msg.get("content")
             if isinstance(text, str) and text.strip():
                 current.append({"type": "text", "text": text})
@@ -3530,12 +3781,20 @@ def rebuild_run(messages: list[dict]) -> list[dict]:
                 payload = args.get(ANTHROPIC_KEY) if isinstance(args, dict) else None
                 if isinstance(payload, dict):
                     use = payload.get("use")
+                    result = without_file_refs(payload.get("result"))
+                    if not _is_call_block(use) or (result and not _is_result_block(result)):
+                        use = None
+                    elif _is_result_block(use):
+                        use = without_file_refs(use)
                     host = (use.get("caller") or {}).get("tool_id") if isinstance(use, dict) else None
                     if not use or (host and host not in kept):
 
                         dropped.add(call.get("id", ""))
                         continue
-                    payloads[call.get("id", "")] = payload
+                    if result and payload.get("after") in unanswered:
+                        late.setdefault(payload["after"], []).append(result)
+                        result = None
+                    payloads[call.get("id", "")] = {**payload, "use": use, "result": result}
                     kept.add(use.get("id"))
                     current.append(use)
                 else:
@@ -3544,6 +3803,7 @@ def rebuild_run(messages: list[dict]) -> list[dict]:
                                     "input": args if isinstance(args, dict) else {}})
         elif role == "tool":
             call_id = msg.get("tool_call_id", "")
+            unanswered.discard(call_id)
             if call_id in dropped:
                 continue
             payload = payloads.get(call_id)
@@ -3558,6 +3818,9 @@ def rebuild_run(messages: list[dict]) -> list[dict]:
                     carry.append(payload["result"])
                 elif current is not None:
                     current.append(payload["result"])
+
+            client = payload is None or use.get("type") == "tool_use" or payload.get("after_client")
+            (carry if client or current is None else current).extend(late.pop(call_id, []))
     close()
     if carry:
         out.append({"role": "assistant", "content": carry})
@@ -3694,6 +3957,8 @@ class Pipe:
     _DEFAULT_API_BASE = "https://api.anthropic.com"
 
     MODEL_MAX_TOKENS_FALLBACK = {
+        "claude-opus-5-6": 128000,
+        "claude-sonnet-5-6": 128000,
         "claude-opus-5-5": 128000,
         "claude-sonnet-5-5": 128000,
         "claude-opus-5": 128000,
@@ -3703,7 +3968,6 @@ class Pipe:
         "claude-opus-4-5": 64000,
         "claude-sonnet-5": 128000,
         "claude-sonnet-4-6": 128000,
-        "claude-sonnet-4-5": 64000,
         "claude-fable-5": 128000,
         "claude-mythos-5": 128000,
         "claude-fable-5-1": 128000,
@@ -3715,6 +3979,8 @@ class Pipe:
     }
 
     MODEL_CONTEXT_LENGTH_FALLBACK = {
+        "claude-opus-5-6": 1000000,
+        "claude-sonnet-5-6": 1000000,
         "claude-opus-5-5": 1000000,
         "claude-sonnet-5-5": 1000000,
         "claude-opus-5": 1000000,
@@ -3729,11 +3995,37 @@ class Pipe:
         "claude-opus-4-7": 1000000,
         "claude-opus-4-6": 1000000,
         "claude-sonnet-4-6": 1000000,
-        "claude-sonnet-4-5": 1000000,
         "claude-haiku-5-5": 1000000,
     }
 
     MODEL_CAPABILITY_OVERRIDES = {
+
+        "claude-opus-5-6": {
+            "supports_dynamic_filtering": True,
+            "supports_compaction": True,
+            "supports_thinking": True,
+            "supports_adaptive_thinking": True,
+            "supports_effort": True,
+            "supports_effort_xhigh": True,
+            "supports_effort_max": True,
+            "supports_structured_outputs": True,
+            "thinking_always_on": True,
+            "supports_forced_tool_choice": False,
+            "prefix_check_enforced": True,
+        },
+        "claude-sonnet-5-6": {
+            "supports_dynamic_filtering": True,
+            "supports_compaction": True,
+            "supports_thinking": True,
+            "supports_adaptive_thinking": True,
+            "supports_effort": True,
+            "supports_effort_xhigh": True,
+            "supports_effort_max": True,
+            "supports_structured_outputs": True,
+            "thinking_always_on": True,
+            "supports_forced_tool_choice": False,
+            "prefix_check_enforced": True,
+        },
 
         "claude-fable-5-2": {
             "supports_dynamic_filtering": True,
@@ -3747,6 +4039,7 @@ class Pipe:
             "supports_structured_outputs": True,
             "thinking_always_on": True,
             "supports_forced_tool_choice": False,
+            "prefix_check_enforced": True,
         },
         "claude-mythos-5-2": {
             "supports_dynamic_filtering": True,
@@ -3760,6 +4053,7 @@ class Pipe:
             "supports_structured_outputs": True,
             "thinking_always_on": True,
             "supports_forced_tool_choice": False,
+            "prefix_check_enforced": True,
         },
 
         "claude-fable-5-1": {
@@ -3768,6 +4062,7 @@ class Pipe:
             "supports_adaptive_thinking": True,
             "supports_structured_outputs": True,
             "supports_forced_tool_choice": False,
+            "thinking_cannot_be_off": True,
         },
         "claude-mythos-5-1": {
             "supports_dynamic_filtering": True,
@@ -3775,12 +4070,15 @@ class Pipe:
             "supports_adaptive_thinking": True,
             "supports_structured_outputs": True,
             "supports_forced_tool_choice": False,
+            "thinking_cannot_be_off": True,
+            "prefix_check_enforced": True,
         },
          "claude-fable-5": {
             "supports_dynamic_filtering": True,
             "supports_compaction": True,
             "supports_adaptive_thinking": True,
             "supports_structured_outputs": True,
+            "thinking_cannot_be_off": True,
         },
 
          "claude-mythos-5": {
@@ -3788,15 +4086,13 @@ class Pipe:
             "supports_compaction": True,
             "supports_adaptive_thinking": True,
             "supports_structured_outputs": True,
+            "thinking_cannot_be_off": True,
         },
 
         "claude-haiku-4-5": {
             "supports_structured_outputs": True,
         },
         "claude-opus-4-5": {
-            "supports_structured_outputs": True,
-        },
-        "claude-sonnet-4-5": {
             "supports_structured_outputs": True,
         },
         "claude-opus-5-5": {
@@ -3895,6 +4191,10 @@ class Pipe:
 
     _api_capabilities_cache_sig: str = ""
 
+    _capabilities_failed_ts: float = 0.0
+    CAPABILITIES_RETRY_SECONDS = 600
+    CAPABILITIES_TIMEOUT_SECONDS = 10
+
     TOOL_CALL_TIMEOUT = 120
 
     class Valves(BaseModel):
@@ -3914,6 +4214,20 @@ class Pipe:
             "Bypasses /v1/models auto-discovery — required for endpoints without it (Azure, some proxies). "
             "Empty = auto-discover from the API.",
         )
+        MODEL_FILTER: str = Field(
+            default="",
+            description="Comma-separated model ids that appear in the model list. Entries with `*`, `?` or `[` are "
+            "patterns (e.g. `claude-opus-*`); `!` hides matches (e.g. `!claude-*-4-*`). Only `!` entries = all "
+            "models except those. Applies to ENABLED_MODELS too. OpenWebUI no longer knows hidden models: an old chat "
+            "on one continues with another model without a notice. Empty = all.",
+        )
+        NEWEST_MODELS: bool = Field(
+            default=False,
+            description="Adds one entry per model family to the model list, e.g. 'Claude Opus (newest)', that always "
+            "runs the newest Opus / Sonnet / Haiku / Fable model, so icon, access and list position are set up once. "
+            "Behaviour and price can change whenever Anthropic releases a model. MODEL_FILTER `*-newest` shows only "
+            "these entries.",
+        )
         ANTHROPIC_WORKSPACE_ID: str = Field(
             default="",
             description="AWS 'Claude on AWS' workspace id. When set, sent as the 'anthropic-workspace-id' "
@@ -3923,7 +4237,7 @@ class Pipe:
             default="dry-run",
             description="One-time upgrade of chats written before pipe 0.11 to OpenWebUI output items. "
             "dry-run: count what would change, on: convert, off: skip. Each runs once; the report "
-            "(anthropic_pipe_legacy_migration_*.json in OpenWebUI's data dir) is the marker, delete it to "
+            "(`anthropic_pipe_legacy_migration_*.json` in OpenWebUI's data dir) is the marker, delete it to "
             "run again. A turn is converted when the model gets the same messages afterwards; turns that "
             "carried the cache-diagnostics block or adjacent text blocks miss the prompt cache once.",
         )
@@ -3951,7 +4265,8 @@ class Pipe:
                 "request, instead of returning the refusal. 'default' lets Anthropic pick the "
                 "recommended model per refusal category; picking a model pins that one. "
                 "Claude API only — ignored on Bedrock / Vertex / Foundry endpoints and "
-                "for Haiku 5.5, which has no server-side fallback."
+                "for Haiku 5.5, which has no server-side fallback. A pinned model that Anthropic "
+                "does not permit for the chat model counts as 'default'."
             ),
         )
         ENABLE_INTERLEAVED_THINKING: bool = Field(
@@ -3963,7 +4278,7 @@ class Pipe:
             description=(
                 "Anthropic web search replaces OpenWebUI's search_web / fetch_url. "
                 "A model whose Web Search builtin tool is switched off cannot search, even with this on. "
-                "The Web Search button forces a search for that message."
+                "The Web Search button forces a search for that message while thinking is off; with thinking on, or on models that reject a forced tool (e.g. Opus 5.6, Sonnet 5.6), Claude decides itself."
             ),
         )
         CODE_EXECUTION: bool = Field(
@@ -4017,9 +4332,11 @@ class Pipe:
             "claude-haiku-5-5",
             "claude-sonnet-5",
             "claude-sonnet-5-5",
+            "claude-sonnet-5-6",
             "claude-opus-4-8",
             "claude-opus-5",
             "claude-opus-5-5",
+            "claude-opus-5-6",
             "same as chat model",
         ] = Field(
             default="claude-haiku-5-5",
@@ -4059,7 +4376,7 @@ class Pipe:
             default=120,
             ge=5,
             le=900,
-            description="Max seconds to wait for an Open Terminal bash command to finish before returning the partial output. Open Terminal's run_command is async — the pipe polls get_process_status until completion or this timeout.",
+            description="Max seconds to wait for an Open Terminal bash command to finish before returning the partial output. Open Terminal's run_command is async — the pipe polls get_process_status until completion or this timeout. In a saved chat on OpenWebUI 0.14+ at most 300: a command still running then goes to the background, and OpenWebUI starts a new reply with its result.",
         )
         ENABLE_TEXT_EDITOR_TOOL: bool = Field(
             default=False,
@@ -4085,7 +4402,7 @@ class Pipe:
             default=30,
             ge=10,
             le=9999,
-            description="Timeout in seconds for individual tool call execution.",
+            description="Timeout in seconds for individual tool call execution. Does not apply to OpenWebUI's ask_user, delegate_task and run_program, which end by themselves. Open Terminal's run_command and get_process_status get at least their own wait (300 seconds if none is given) plus 15 seconds.",
         )
         ENABLE_CACHE_DIAGNOSTICS: bool = Field(
             default=False,
@@ -4107,7 +4424,7 @@ class Pipe:
             "million tokens, keyed by model id. Keys: input, output, cache_write_5m, cache_write_1h, "
             "cache_read, fast_input, fast_output; omitted cache rates derive from `input` at Anthropic's "
             "standard multipliers (1.25x / 2x / 0.1x). Prompt-length pricing (Haiku 5.5): "
-            "long_context_threshold plus long_input / long_output (long_cache_* optional), applied to every "
+            "long_context_threshold plus long_input / long_output (`long_cache_*` optional), applied to every "
             "API call whose prompt exceeds the threshold. Example: "
             '{"claude-sonnet-5": {"input": 3, "output": 15}, "my-proxy-model": {"input": 1, "output": 5}}. '
             "Anthropic does not publish prices through the API, so this is how to track price changes "
@@ -4130,15 +4447,15 @@ class Pipe:
             le=64000,
 
             json_schema_extra={"input": {"type": "range", "step": 1024}},
-            description="Thinking budget tokens. Only used by models without adaptive thinking (Haiku 4.5, Sonnet 4.5, Opus 4.5); newer models follow EFFORT.",
+            description="Thinking budget tokens. Only used by models without adaptive thinking (Haiku 4.5, Opus 4.5); newer models follow EFFORT.",
         )
-        THINKING_DISPLAY: Literal["summarized", "omitted", "updates"] = Field(
+        THINKING_DISPLAY: Literal["summarized", "omitted", "updates", "titles"] = Field(
             default="omitted",
-            description="'summarized' returns summarized thinking, 'omitted' hides thinking in favor of faster time-to-first-text, 'updates' (beta) hides reasoning but shows the short progress updates Fable 5 / 5.1, Opus 5.5 and Sonnet 5.5 write before each tool call.",
+            description="'summarized' returns summarized thinking, 'omitted' hides thinking in favor of faster time-to-first-text, 'updates' (beta) hides reasoning but shows the short progress updates Fable 5 / 5.1, Opus 5.5 / 5.6 and Sonnet 5.5 / 5.6 write before each tool call, 'titles' (beta) shows a short title per thinking step in the status line while Claude thinks (not for HIPAA-enabled organizations). On Opus 5.6 and Sonnet 5.6 a summary only arrives once the thinking is over; 'titles' is the live view there.",
         )
         EFFORT: Literal["low", "medium", "high", "xhigh", "max"] = Field(
             default="high",
-            description="How much effort should be applied to answer the next requestEffort level for this user. Also controllable via OpenWebUI's reasoning_effort parameter.",
+            description="Effort level for this user's requests. Also controllable via OpenWebUI's reasoning_effort parameter. Models that always think (Opus 5.5 / 5.6, Sonnet 5.6, Fable 5.2) run at 'low' while thinking is off.",
         )
         USE_PDF_NATIVE_UPLOAD: bool = Field(
             default=True,
@@ -4239,7 +4556,7 @@ class Pipe:
             json_schema_extra={
                 "input": {
                     "type": "multiselect",
-                    "options": list(DEFAULT_TOOL_SEARCH_EXCLUDE_TOOLS),
+                    "options": ANTHROPIC_SERVER_TOOL_NAMES + OPENWEBUI_BUILTIN_TOOL_NAMES,
                 }
             },
             description="Excluded Tools are always loaded. Anthropic tools and OpenWebUI-native tools (builtin + Open Terminal) are excluded by default.",
@@ -4250,8 +4567,8 @@ class Pipe:
             description="Enable the Advisor tool. A faster executor model consults a stronger advisor model mid-generation for strategic guidance.",
         )
         ADVISOR_MODEL: Literal[
-            "claude-opus-4-6", "claude-opus-4-7", "claude-opus-4-8", "claude-opus-5", "claude-opus-5-5",
-            "claude-sonnet-4-6", "claude-sonnet-5", "claude-sonnet-5-5", "claude-haiku-5-5",
+            "claude-opus-4-6", "claude-opus-4-7", "claude-opus-4-8", "claude-opus-5", "claude-opus-5-5", "claude-opus-5-6",
+            "claude-sonnet-4-6", "claude-sonnet-5", "claude-sonnet-5-5", "claude-sonnet-5-6", "claude-haiku-5-5",
             "claude-fable-5", "claude-mythos-5", "claude-fable-5-1", "claude-mythos-5-1",
             "claude-fable-5-2", "claude-mythos-5-2",
         ] = Field(
@@ -4272,7 +4589,7 @@ class Pipe:
 
         USE_FILES_API: bool = Field(
             default=False,
-            description="Upload files to Anthropic Files API for code execution access. Overrides native PDF upload. Required for Anthropic API Skills to access attached files; can also be forced by the Files API Toggle or Companion Filter metadata.",
+            description="Upload every attached file to Anthropic's Files API for code execution access. Claude then reads it there: its text is no longer sent. Overrides native PDF upload. Required for Anthropic API Skills to access attached files; can also be forced by the Files API Toggle or Companion Filter metadata.",
         )
         SKILLS: List[str] = Field(
             default=[],
@@ -4297,7 +4614,8 @@ class Pipe:
             ge=0,
             description="Backstop against runaway non-image client tool results: text tool output "
             "estimated over this many tokens (len//4) is truncated with a note. 0 disables the guard. "
-            "Image blocks (converted from data:image;base64 tool output) are exempt.",
+            "Image blocks (converted from data:image;base64 tool output) are exempt. "
+            "OpenWebUI 0.14 cuts tool results at 100,000 characters before this (TOOL_OUTPUT_MAX_CHARS).",
         )
 
     def __init__(self):
@@ -4769,7 +5087,7 @@ class Pipe:
             text = block.get("text", "")
             if (
                 "<context>" in text
-                or ("### Task:" in text and "<source" in text)
+                or "<source id=" in text
                 or MEMORY_CONTEXT_APPENDIX_HEADER in text
             ):
                 return i
@@ -4812,7 +5130,7 @@ class Pipe:
         self._place_cache_on_last_cacheable_block(messages[at - 1].get("content", []))
 
     def _convert_messages_to_claude_format(
-        self, raw_messages
+        self, raw_messages, rag_metadata: Optional[dict] = None
     ) -> tuple[list[dict], list[dict], list[str]]:
         processed_messages: list[Dict[str, Any]] = []
         extracted_memories = None
@@ -4920,7 +5238,7 @@ class Pipe:
 
                 if i == current_user_i:
 
-                    self._split_rag_into_trailing_block(processed_messages[-1])
+                    self._split_rag_into_trailing_block(processed_messages[-1], rag_metadata)
 
                     if extracted_memories:
                         processed_messages[-1]["content"].append(
@@ -4955,6 +5273,59 @@ class Pipe:
             b for b in message["content"] if b.get("type") != "text" or b.get("text", "").strip()
         ]
         return extracted or []
+
+    @staticmethod
+    def _media_text(kind: str, transcript: str = "") -> str:
+        media = "audio" if kind == "input_audio" else "video"
+        if transcript:
+            return f"[Transcript of the attached {media} file]\n{transcript}"
+        return (
+            f"[The user attached {media}, which Claude cannot read, and there is no transcript. Tell them to switch off "
+            f"'{media.capitalize()} Input' in this model's capabilities, so Open WebUI transcribes the file, "
+            "and to upload it again.]"
+        )
+
+    async def _replace_media_parts(
+        self, messages: List[dict], metadata: Optional[dict], user: Optional[dict], files: Any, status: Any
+    ) -> None:
+        parts = [
+            (message, index, item["type"])
+            for message in messages
+            if isinstance(message.get("content"), list)
+            for index, item in enumerate(message["content"])
+            if isinstance(item, dict) and item.get("type") in ("input_audio", "video_url")
+        ]
+        if not parts:
+            return
+        ids = (metadata or {}).get("media_file_ids") or []
+        if len(ids) != len(parts) or not FILES_AVAILABLE:
+            ids = [None] * len(parts)
+
+        full_text_ids = await self._full_text_file_ids(files, metadata, user) if any(ids) else set()
+        last_user = next((m for m in reversed(messages) if m.get("role") == "user"), None)
+        unread = False
+        for (message, index, kind), file_id in zip(parts, ids):
+            if file_id in full_text_ids:
+                media = "audio" if kind == "input_audio" else "video"
+                text = f"[Attached {media} file: its transcript is in this conversation as a source.]"
+            else:
+                transcript = ""
+                try:
+                    file = await self._load_file(file_id, user) if file_id else None
+                    if file:
+                        transcript = str((file.data or {}).get("content") or "").strip()
+                except Exception as e:
+                    logger.warning(f"Transcript of file {file_id} not loaded: {e}")
+                text = self._media_text(kind, transcript)
+                unread = unread or (not transcript and message is last_user)
+            message["content"] = [
+                {"type": "text", "text": text} if i == index else item for i, item in enumerate(message["content"])
+            ]
+        if unread:
+            await status.notification(
+                "Claude cannot read audio or video. Switch off Audio Input and Video Input for this model, "
+                "so Open WebUI transcribes the file, and upload it again."
+            )
 
     def _convert_content_to_claude_format(
         self, content: Union[str, List[dict], None], role: str = "user"
@@ -5082,6 +5453,10 @@ class Pipe:
             elif item.get("type") == "tool_results":
                 converted_results = self._process_tool_results(item)
                 processed_content.extend(converted_results)
+
+            elif item.get("type") in ("input_audio", "video_url"):
+
+                processed_content.append({"type": "text", "text": self._media_text(item["type"])})
 
             else:
                 logger.debug(
@@ -5218,16 +5593,38 @@ class Pipe:
         )
 
     @staticmethod
-    def _split_rag_into_trailing_block(msg: dict) -> bool:
+    def _split_rag_into_trailing_block(msg: dict, rag_metadata: Optional[dict] = None) -> bool:
         content = msg.get("content")
         if not isinstance(content, list):
             return False
+
+        md = rag_metadata or {}
+        base = md.get("base_user_prompt")
+        rag_prefix = None
+        if md.get("sources") and isinstance(base, str) and base:
+            first = next(
+                (b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"),
+                "",
+            )
+            prefix = first[: -len(base)] if first.endswith(base) else first
+            if prefix.endswith("\n</attached_files>\n\n") and "<attached_files>\n" in prefix:
+                prefix = prefix[: prefix.rindex("<attached_files>\n")]
+            if prefix != first and "<source" in prefix:
+                rag_prefix = prefix
 
         extracted: list[str] = []
         for block in content:
             if not isinstance(block, dict) or block.get("type") != "text":
                 continue
             text = block.get("text", "")
+            if rag_prefix is not None:
+                if not text.startswith(rag_prefix):
+                    continue
+                if rag_prefix.strip() not in extracted:
+                    extracted.append(rag_prefix.strip())
+
+                block["text"] = text[len(rag_prefix):]
+                continue
             match = PATTERN_RAG_MESSAGE.search(text)
             if not match:
                 continue
@@ -5244,7 +5641,8 @@ class Pipe:
         ]
         msg["content"].append({"type": "text", "text": "\n\n".join(extracted)})
         logger.debug(
-            f"📋 RAG: moved {len(extracted)} block(s) into a trailing content block"
+            f"📋 RAG: moved {len(extracted)} block(s) into a trailing content block "
+            f"(found via {'metadata' if rag_prefix is not None else 'template pattern'})"
         )
         return True
 
@@ -5733,6 +6131,12 @@ class Pipe:
         if mode == "off" or "." not in (model or "") or getattr(self, "_legacy_migration_mode", None) == mode:
             return
         self._legacy_migration_mode = mode
+        if _owui_version_below((0, 12, 2)):
+
+            logger.warning(
+                f"Legacy chat migration skipped: it needs OpenWebUI 0.12.2 or newer, this is {OPENWEBUI_VERSION}"
+            )
+            return
         self._legacy_migration_task = asyncio.create_task(
             self._run_legacy_migration(model.split(".", 1)[0], apply=mode == "on")
         )
@@ -5799,7 +6203,7 @@ class Pipe:
         has_write_file = bool(__tools__ and "write_file" in __tools__ and __tools__["write_file"].get("callable"))
         has_replace_file = bool(__tools__ and "replace_file_content" in __tools__ and __tools__["replace_file_content"].get("callable"))
 
-        terminal_active = bool(__metadata__ and __metadata__.get("terminal_id"))
+        terminal_active = bool(__metadata__ and (__metadata__.get("machine_id") or __metadata__.get("terminal_id")))
         bash_active = self.valves.ENABLE_BASH_TOOL and has_run_command and terminal_active
         text_editor_active = (
             self.valves.ENABLE_TEXT_EDITOR_TOOL
@@ -5808,6 +6212,12 @@ class Pipe:
             and terminal_active
         )
         terminal_hidden_names: set[str] = set()
+
+        if ((__tools__ or {}).get("run_program") or {}).get("tool_id") == "builtin:run_program" and (
+            self.valves.ENABLE_PROGRAMMATIC_TOOL_CALLING
+            and self.get_model_info(actual_model_name).get("supports_programmatic_calling", False)
+        ):
+            anthropic_server_tool_names = anthropic_server_tool_names | {"run_program"}
         if bash_active:
             terminal_hidden_names.add("run_command")
         if text_editor_active:
@@ -5959,8 +6369,8 @@ class Pipe:
 
             fable_52 = ["claude-fable-5-2", "claude-mythos-5-2"]
             fable_51 = fable_52 + ["claude-fable-5-1", "claude-mythos-5-1"]
-            opus_5 = ["claude-opus-5-5", "claude-opus-5"] + fable_51 + ["claude-fable-5", "claude-mythos-5"]
-            opus_47 = opus_5 + ["claude-opus-4-8", "claude-opus-4-7", "claude-sonnet-5-5"]
+            opus_5 = ["claude-opus-5-5", "claude-opus-5"] + fable_51 + ["claude-fable-5", "claude-mythos-5", "claude-opus-5-6"]
+            opus_47 = opus_5 + ["claude-opus-4-8", "claude-opus-4-7", "claude-sonnet-5-5", "claude-sonnet-5-6"]
             sonnet_5 = opus_47 + ["claude-sonnet-5", "claude-haiku-5-5"]
             valid_advisors = {
                 "claude-fable-5-2": fable_52,
@@ -5969,12 +6379,14 @@ class Pipe:
                 "claude-mythos-5-1": fable_51,
                 "claude-fable-5": opus_5,
                 "claude-mythos-5": opus_5,
+                "claude-opus-5-6": opus_5,
                 "claude-opus-5-5": opus_5,
                 "claude-opus-5": opus_5,
                 "claude-opus-4-8": opus_47,
                 "claude-opus-4-7": opus_47,
                 "claude-opus-4-6": sonnet_5 + ["claude-opus-4-6"],
-                "claude-sonnet-5-5": opus_5 + ["claude-sonnet-5-5"],
+                "claude-sonnet-5-6": opus_5 + ["claude-sonnet-5-6"],
+                "claude-sonnet-5-5": opus_5 + ["claude-sonnet-5-5", "claude-sonnet-5-6"],
                 "claude-sonnet-5": sonnet_5,
                 "claude-sonnet-4-6": sonnet_5 + ["claude-opus-4-6", "claude-sonnet-4-6"],
                 "claude-haiku-5-5": sonnet_5,
@@ -6080,6 +6492,14 @@ class Pipe:
             __user__["valves"].TOOL_SEARCH_EXCLUDE_TOOLS
         )
 
+        user_excludes |= {
+            name
+            for name, tool in (__tools__ or {}).items()
+            if (name not in OPENWEBUI_BUILTIN_TOOL_NAMES or name in OPENWEBUI_BUILTIN_TOOL_NAMES_SINCE_0_11_4)
+            and isinstance(tool, dict)
+            and str(tool.get("tool_id") or "").startswith(("builtin:", "machine:", "terminal:"))
+        }
+
         for claude_tool in claude_tools:
 
             if (
@@ -6149,13 +6569,78 @@ class Pipe:
             return not self.get_model_info(actual_model_name).get("supports_programmatic_calling", False)
         return True
 
-    async def _get_pdf_base64_from_file_id(self, file_id: str) -> Optional[tuple[str, str]]:
+    async def _may_read_file(self, record: Any, user: Optional[dict]) -> bool:
+        user_id = (user or {}).get("id")
+        if not user_id:
+            return False
+        if record.user_id == user_id:
+            return True
+        try:
+            from open_webui.utils.access_control.files import has_access_to_file
+
+            return user.get("role") == "admin" or bool(
+                await has_access_to_file(record.id, "read", self._owui_user(user))
+            )
+        except Exception as e:
+            logger.warning(f"Access to file {record.id} could not be checked, only its owner may read it: {e}")
+            return False
+
+    async def _load_file(self, file_id: str, user: Optional[dict]) -> Any:
+        record = await Files.get_file_by_id(file_id)
+        if record and not await self._may_read_file(record, user):
+            logger.warning(f"File {file_id} refused: the user may not read it")
+            return None
+        return record
+
+    async def _drop_unreadable_files(
+        self,
+        files: Optional[List[Dict[str, Any]]],
+        markers: List[str],
+        user: Optional[dict],
+        status: Any,
+        told: set,
+    ) -> tuple[List[Dict[str, Any]], List[str]]:
+
+        async def readable(file_id: Any, name: str) -> bool:
+            if not FILES_AVAILABLE or not isinstance(file_id, str) or not file_id:
+                return True
+            if file_id in told:
+                return False
+            try:
+                record = await Files.get_file_by_id(file_id)
+            except Exception:
+                return True
+            if not record or await self._may_read_file(record, user):
+                return True
+            told.add(file_id)
+            logger.warning(f"File {file_id} refused: the user may not read it")
+            await status.notification(
+                f"{name or 'A file'} was not sent to Claude: you do not have access to it.", type="warning"
+            )
+            return False
+
+        kept_files = [
+            f for f in files or [] if f.get("type") != "file" or await readable(f.get("id"), f.get("name", ""))
+        ]
+        kept_markers = []
+        for entry in markers:
+            parts = entry.split(":", 2)
+            if len(parts) == 3 and parts[1] in ("pdf", "fctx", "upload"):
+                file_id, _, name = unquote(parts[2]).partition(":")
+                if not await readable(file_id, name):
+                    continue
+            kept_markers.append(entry)
+        return kept_files, kept_markers
+
+    async def _get_pdf_base64_from_file_id(
+        self, file_id: str, user: Optional[dict] = None
+    ) -> Optional[tuple[str, str]]:
         if not FILES_AVAILABLE:
             logger.warning("Files/Storage modules not available for PDF native upload")
             return None
 
         try:
-            file = await Files.get_file_by_id(file_id)
+            file = await self._load_file(file_id, user)
             if not file:
                 logger.warning(f"File not found: {file_id}")
                 return None
@@ -6215,6 +6700,24 @@ class Pipe:
                 ids.extend(Pipe._collect_file_ids(item))
         return ids
 
+    @staticmethod
+    def _written_user_messages(processed_messages: List[Dict[str, Any]]) -> List[tuple[int, int]]:
+        written: List[tuple[int, int]] = []
+        index = -1
+        for position, m in enumerate(processed_messages):
+            if m.get("role") != "user":
+                continue
+            index += 1
+            content = m.get("content")
+            only_tool_results = (
+                isinstance(content, list)
+                and bool(content)
+                and all(isinstance(b, dict) and b.get("type") == "tool_result" for b in content)
+            )
+            if not only_tool_results:
+                written.append((index, position))
+        return written
+
     @classmethod
     def _resolve_full_context_anchors(
         cls,
@@ -6224,6 +6727,8 @@ class Pipe:
         previous_marker_metadata: List[str],
         processed_messages: List[Dict[str, Any]],
         raw_messages: Optional[List[Dict[str, Any]]] = None,
+        include=None,
+        legacy_idx: Optional[Dict[str, int]] = None,
     ) -> tuple[Dict[str, int], Dict[str, str]]:
         prior_msg_idx: Dict[str, int] = {}
         prior_filename: Dict[str, str] = {}
@@ -6242,20 +6747,8 @@ class Pipe:
                 if fname_part:
                     prior_filename[file_id_part] = fname_part
 
-        latest_user_msg_idx = 0
-        user_msg_idx = -1
-        for m in processed_messages:
-            if m.get("role") != "user":
-                continue
-            user_msg_idx += 1
-            content = m.get("content")
-            only_tool_results = (
-                isinstance(content, list)
-                and bool(content)
-                and all(isinstance(b, dict) and b.get("type") == "tool_result" for b in content)
-            )
-            if not only_tool_results:
-                latest_user_msg_idx = user_msg_idx
+        written_msg_idx = [index for index, _ in cls._written_user_messages(processed_messages)]
+        latest_user_msg_idx = written_msg_idx[-1] if written_msg_idx else 0
 
         raw_file_msg_idx: Dict[str, int] = {}
         if raw_messages:
@@ -6265,13 +6758,20 @@ class Pipe:
                     continue
                 raw_user_msg_idx += 1
                 for file_id in cls._collect_file_ids(raw_msg.get("files")):
-                    raw_file_msg_idx.setdefault(file_id, raw_user_msg_idx)
+
+                    if raw_user_msg_idx < len(written_msg_idx):
+                        raw_file_msg_idx.setdefault(file_id, written_msg_idx[raw_user_msg_idx])
+        for file_id, stored_idx in (legacy_idx or {}).items():
+            before = [i for i in written_msg_idx if i <= stored_idx]
+            raw_file_msg_idx.setdefault(file_id, before[-1] if before else latest_user_msg_idx)
 
         anchor: Dict[str, int] = {}
         filename: Dict[str, str] = {}
 
         for file in __files__ or []:
-            if file.get("type") != "file" or file.get("context") != "full":
+            if file.get("type") != "file" or not (
+                include(file) if include else file.get("context") == "full"
+            ):
                 continue
             file_id = file.get("id")
             if not file_id:
@@ -6297,11 +6797,11 @@ class Pipe:
             {fid: filename[fid] for fid, _ in ordered if fid in filename},
         )
 
-    async def _get_file_text_from_file_id(self, file_id: str) -> Optional[str]:
+    async def _get_file_text_from_file_id(self, file_id: str, user: Optional[dict] = None) -> Optional[str]:
         if not FILES_AVAILABLE:
             return None
         try:
-            file = await Files.get_file_by_id(file_id)
+            file = await self._load_file(file_id, user)
         except Exception as e:
             logger.warning(f"Full-context text: could not load file {file_id}: {e}")
             return None
@@ -6313,6 +6813,69 @@ class Pipe:
             return content.strip()
         return None
 
+    @staticmethod
+    async def _owui_always_full_context() -> bool:
+        try:
+            from open_webui.models.config import Config
+
+            return bool(await Config.get("rag.full_context"))
+        except Exception:
+            return False
+
+    async def _full_text_file_ids(
+        self, __files__: Optional[List[Dict[str, Any]]], __metadata__: Optional[dict], user: Optional[dict] = None
+    ) -> set:
+        always = await self._owui_always_full_context()
+        ids = {
+            f["id"]
+            for f in __files__ or []
+            if f.get("type") == "file"
+            and f.get("id")
+            and (f.get("context") == "full" or (always and not f.get("collection_name") and not f.get("docs")))
+        }
+        for source in (__metadata__ or {}).get("sources") or []:
+            if not isinstance(source, dict):
+                continue
+            item = source.get("source") or {}
+            file_id = item.get("id")
+            docs = source.get("document") or []
+            if item.get("type") != "file" or not file_id or file_id in ids or len(docs) != 1:
+                continue
+            text = await self._get_file_text_from_file_id(file_id, user)
+            if text and isinstance(docs[0], str) and docs[0].strip() == text:
+                ids.add(file_id)
+        return ids
+
+    @staticmethod
+    def _native_pdf_ids(
+        __files__: Optional[List[Dict[str, Any]]],
+        previous_marker_metadata: Optional[List[str]] = None,
+    ) -> Dict[str, str]:
+        prior: Dict[str, tuple] = {}
+        for entry in previous_marker_metadata or []:
+            parts = entry.split(":", 2)
+            if len(parts) < 3 or parts[1] not in ("pdf", "fctx"):
+                continue
+            file_id, _, name = unquote(parts[2]).partition(":")
+            if file_id:
+                prior.setdefault(file_id, (parts[1], name))
+
+        native = {fid: name for fid, (kind, name) in prior.items() if kind == "pdf"}
+        for f in __files__ or []:
+            file_id = f.get("id")
+            name = f.get("name", "")
+            if (
+                f.get("type") == "file"
+                and file_id
+                and file_id not in prior
+                and f.get("context") == "full"
+                and name.lower().endswith(".pdf")
+                and not f.get("collection_name")
+                and not f.get("docs")
+            ):
+                native[file_id] = name
+        return native
+
     async def _get_full_context_texts(
         self,
         __files__: Optional[List[Dict[str, Any]]],
@@ -6320,6 +6883,9 @@ class Pipe:
         processed_messages: List[Dict[str, Any]],
         raw_messages: Optional[List[Dict[str, Any]]] = None,
         exclude_pdfs: bool = True,
+        full_text_ids: Optional[set] = None,
+        native_pdf_ids: Optional[set] = None,
+        user: Optional[dict] = None,
     ) -> tuple[Dict[int, List[Dict[str, Any]]], List[str], List[str]]:
         blocks_by_user_msg: Dict[int, List[Dict[str, Any]]] = {}
         markers: List[str] = []
@@ -6328,6 +6894,10 @@ class Pipe:
         if not FILES_AVAILABLE:
             return blocks_by_user_msg, markers, filenames
 
+        include = None
+        if full_text_ids is not None:
+
+            include = lambda f: f.get("id") in full_text_ids and f.get("id") not in (native_pdf_ids or ())
         anchors, names = self._resolve_full_context_anchors(
             "fctx",
             lambda name: not (exclude_pdfs and name.lower().endswith(".pdf")),
@@ -6335,10 +6905,11 @@ class Pipe:
             previous_marker_metadata,
             processed_messages,
             raw_messages,
+            include=include,
         )
 
         for file_id, anchor_msg_idx in anchors.items():
-            content = await self._get_file_text_from_file_id(file_id)
+            content = await self._get_file_text_from_file_id(file_id, user)
             if not content:
                 continue
             title = names.get(file_id) or file_id
@@ -6367,6 +6938,8 @@ class Pipe:
         previous_marker_metadata: List[str],
         processed_messages: List[Dict[str, Any]],
         raw_messages: Optional[List[Dict[str, Any]]] = None,
+        native_pdf_ids: Optional[set] = None,
+        user: Optional[dict] = None,
     ) -> tuple[Dict[int, List[Dict[str, Any]]], List[str]]:
         blocks_by_user_msg: Dict[int, List[Dict[str, Any]]] = {}
         markers: List[str] = []
@@ -6381,11 +6954,12 @@ class Pipe:
             previous_marker_metadata,
             processed_messages,
             raw_messages,
+            include=None if native_pdf_ids is None else (lambda f: f.get("id") in native_pdf_ids),
         )
 
         for file_id, anchor_msg_idx in pdf_anchor.items():
 
-            result = await self._get_pdf_base64_from_file_id(file_id)
+            result = await self._get_pdf_base64_from_file_id(file_id, user)
             if not result:
                 continue
             encoded_data, filename = result
@@ -6461,121 +7035,150 @@ class Pipe:
             logger.error(f"Failed to download file {file_id}: {e}")
             return f"⚠️ Failed to download file {file_id}"
 
+    @staticmethod
+    def _insert_file_blocks(
+        processed_messages: List[Dict[str, Any]], blocks_by_user_msg: Dict[int, List[Dict[str, Any]]]
+    ) -> None:
+        user_messages = [m for m in processed_messages if m["role"] == "user"]
+        for index, blocks in blocks_by_user_msg.items():
+            if index >= len(user_messages):
+                continue
+            msg = user_messages[index]
+            content = msg["content"]
+            if isinstance(content, str):
+                content = [{"type": "text", "text": content}]
+            at = 0
+            while at < len(content) and content[at].get("type") == "tool_result":
+                at += 1
+            msg["content"] = content[:at] + blocks + content[at:]
+
+    def _effective_api_key(self, user: Optional[dict]) -> str:
+        own = getattr((user or {}).get("valves"), "ANTHROPIC_API_KEY", "") or ""
+        return own.strip() or self.valves.ANTHROPIC_API_KEY
+
+    def _api_key_scope(self, api_key: str) -> str:
+        import hashlib
+
+        parts = (
+            decrypt_valve_secret(api_key).strip(),
+            self.valves.ANTHROPIC_BASE_URL.strip().rstrip("/") or self._DEFAULT_API_BASE,
+            (self.valves.ANTHROPIC_WORKSPACE_ID or "").strip(),
+        )
+        return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:16]
+
     async def _process_files_api_data(
         self,
         __files__: Optional[List[Dict[str, Any]]],
         __event_emitter__: Callable[[Dict[str, Any]], Awaitable[None]],
         processed_messages: List[Dict[str, Any]],
-    ) -> tuple[Dict[int, List[Dict[str, Any]]], List[str]]:
+        previous_marker_metadata: Optional[List[str]] = None,
+        raw_messages: Optional[List[Dict[str, Any]]] = None,
+        user: Optional[dict] = None,
+        container_since: Optional[int] = None,
+    ) -> tuple[Dict[int, List[Dict[str, Any]]], List[str], Dict[str, str]]:
         blocks_by_user_msg: Dict[int, List[Dict[str, Any]]] = {}
-        processed_filenames: List[str] = []
+        markers: List[str] = []
+        uploaded: Dict[str, str] = {}
         status = StatusEmitter(__event_emitter__)
 
-        async def emit_status(description: str, *, done: bool = False) -> None:
-            if done:
-                await status.complete(description)
-            else:
-                await status.activity(description)
+        api_key = self._effective_api_key(user)
+        scope = self._api_key_scope(api_key)
 
-        async def emit_notification(content: str, *, type: str = "warning") -> None:
-            await status.notification(content, type=type)
+        async def failed(name: str, reason: str) -> None:
 
-        if not __files__:
-            return blocks_by_user_msg, processed_filenames
-        if not FILES_AVAILABLE:
-            await emit_status("Files API unavailable", done=True)
-            await emit_notification(
-                "Anthropic Files API mode was requested, but OpenWebUI Files/Storage support is unavailable in this runtime."
-            )
-            return blocks_by_user_msg, processed_filenames
+            reason = reason.replace(decrypt_valve_secret(api_key).strip() or "\0", "[API key]")
+            logger.error(f"Files API upload of {name} failed: {reason}")
+            await status.notification(f"{name} could not be uploaded to Anthropic: {reason[:200]}", type="warning")
 
         import io
 
-        user_msg_count = sum(1 for m in processed_messages if m["role"] == "user")
-        current_user_msg_num = max(0, user_msg_count - 1)
-
-        client = self._build_anthropic_client(self.valves.ANTHROPIC_API_KEY)
-
-        for file in __files__:
+        records: Dict[str, Any] = {}
+        legacy_idx: Dict[str, int] = {}
+        for file in __files__ or []:
+            file_id = file.get("id")
 
             if (
                 file.get("type") != "file"
-                or file.get("context") != "full"
-                or file.get("collection_name")
+                or not file_id
                 or file.get("docs")
+                or file.get("collection_name") not in (None, "", f"file-{file_id}")
             ):
                 continue
-
-            file_id_owui = file.get("id")
-            file_name = file.get("name", "unknown")
-            if not file_id_owui:
+            record = await self._load_file(file_id, user)
+            meta = (record.meta if record else None) or {}
+            content_type = file.get("content_type") or meta.get("content_type") or ""
+            if content_type.startswith("image/"):
                 continue
+            records[file_id] = record
+            if isinstance(meta.get("anthropic_file_msg_idx"), int):
+                legacy_idx[file_id] = meta["anthropic_file_msg_idx"]
 
-            content_type = file.get("content_type", "")
-            if not content_type:
+        anchors, names = self._resolve_full_context_anchors(
+            "upload",
+            lambda name: True,
+            __files__,
+            previous_marker_metadata or [],
+            processed_messages,
+            raw_messages,
+            include=lambda f: f.get("id") in records,
+            legacy_idx=legacy_idx,
+        )
+        client = self._build_anthropic_client(api_key)
 
-                file_record_check = await Files.get_file_by_id(file_id_owui)
-                if file_record_check and file_record_check.meta:
-                    content_type = file_record_check.meta.get("content_type", "")
-            if content_type and content_type.startswith("image/"):
-                logger.debug(f"Skipping image file for Files API: {file_id_owui} ({content_type})")
+        pinned: Dict[str, set] = {}
+        for entry in previous_marker_metadata or []:
+            parts = entry.split(":", 2)
+            if len(parts) == 3 and parts[1] == "upload" and parts[0].isdigit():
+                pinned.setdefault(unquote(parts[2]).partition(":")[0], set()).add(int(parts[0]))
+        written = self._written_user_messages(processed_messages)
+        newest = written[-1][0] if written else 0
+
+        mounted_from = None
+        if container_since is not None:
+            mounted_from = max((index for index, position in written if position < container_since), default=0)
+
+        for file_id in sorted(anchors):
+            record = records[file_id] if file_id in records else await self._load_file(file_id, user)
+            name = names.get(file_id) or getattr(record, "filename", None) or file_id
+            if not record:
+                await failed(name, "the file no longer exists or you do not have access to it.")
                 continue
-
-            file_record = await Files.get_file_by_id(file_id_owui)
-            if not file_record:
-                logger.warning(f"File not found in DB: {file_id_owui}")
-                continue
-
-            meta = file_record.meta or {}
-            anthropic_file_id = meta.get("anthropic_file_id")
-            msg_num = meta.get("anthropic_file_msg_idx")
-
-            if anthropic_file_id:
-
-                if msg_num is None:
-                    msg_num = current_user_msg_num
-                logger.debug(f"♻️ Reusing cached file {file_id_owui} → {anthropic_file_id} (msg {msg_num})")
-            else:
-
+            cached = (record.meta or {}).get("anthropic_file_ids")
+            cached = cached if isinstance(cached, dict) else {}
+            anthropic_file_id = cached.get(scope)
+            if not anthropic_file_id:
                 try:
-                    file_path = Storage.get_file(file_record.path)
+                    file_path = Storage.get_file(record.path)
                     if not file_path or not Path(file_path).is_file():
-                        logger.warning(f"File not on disk: {file_id_owui}")
+                        await failed(name, "the file is missing in Open WebUI's storage.")
                         continue
-
                     with open(file_path, "rb") as f:
                         file_content = f.read()
-
-                    await emit_status(f"☁️ Uploading {file_name}...")
-
-                    upload_result = await client.beta.files.upload(
-                        file=(file_name, io.BytesIO(file_content)),
-                    )
+                    await status.activity(f"☁️ Uploading {name}...")
+                    upload_result = await client.beta.files.upload(file=(name, io.BytesIO(file_content)))
                     anthropic_file_id = upload_result.id
-                    msg_num = current_user_msg_num
-
-                    await Files.update_file_metadata_by_id(file_id_owui, {
-                        "anthropic_file_id": anthropic_file_id,
-                        "anthropic_file_msg_idx": msg_num,
-                    })
-
-                    logger.info(f"☁️ Uploaded {file_id_owui} → {anthropic_file_id} (msg {msg_num})")
-
-                    await emit_status(f"☁️ Uploaded {file_name}", done=True)
+                    await Files.update_file_metadata_by_id(
+                        file_id, {"anthropic_file_ids": {**cached, scope: anthropic_file_id}}
+                    )
+                    logger.info(f"☁️ Uploaded {file_id} → {anthropic_file_id}")
+                    await status.complete(f"☁️ Uploaded {name}")
                 except Exception as e:
-                    logger.error(f"Failed to upload {file_id_owui}: {e}")
-                    await emit_notification(f"Failed to upload {file_name}: {str(e)[:100]}")
+                    await failed(name, str(e))
                     continue
 
-            if msg_num not in blocks_by_user_msg:
-                blocks_by_user_msg[msg_num] = []
-            blocks_by_user_msg[msg_num].append({
-                "type": "container_upload",
-                "file_id": anthropic_file_id,
-            })
-            processed_filenames.append(file_name)
+            known = pinned.get(file_id, set())
+            places = known or {anchors[file_id]}
+            if mounted_from is None or max(places) < mounted_from:
+                places = places | {newest}
+            for msg_idx in sorted(places):
+                blocks_by_user_msg.setdefault(msg_idx, []).append(
+                    {"type": "container_upload", "file_id": anthropic_file_id}
+                )
+                if msg_idx not in known:
+                    markers.append(self._create_metadata_marker("upload", f"{file_id}:{name}", messagenum=msg_idx))
+            uploaded[file_id] = name
 
-        return blocks_by_user_msg, processed_filenames
+        return blocks_by_user_msg, markers, uploaded
 
     async def _validate_and_get_skills(
         self,
@@ -6781,17 +7384,20 @@ class Pipe:
 
                 text = block.get("text", "")
                 match = PATTERN_RAG_MESSAGE.search(text)
+                if match:
+                    start, end = match.span()
+                elif "<source id=" in text and block is content[-1]:
 
-                if not match:
+                    start, end = 0, len(text)
+                else:
                     new_content.append(block)
                     continue
 
-                rag_content = match.group(0)
+                rag_content = text[start:end]
                 modified_rag = self._remove_sources_from_rag(
                     rag_content, filenames_to_remove
                 )
 
-                start, end = match.span()
                 if not modified_rag:
 
                     new_text = text[:start] + text[end:]
@@ -6843,6 +7449,33 @@ class Pipe:
         extracted_context = "\n\n".join(extracted_parts) if extracted_parts else None
         return cleaned_text.strip(), extracted_context
 
+    CONTAINER_LIFETIME_SECONDS = 29 * 24 * 3600
+
+    def _container_signature(self, user: Optional[dict], container: str) -> str:
+        secret = os.environ.get("WEBUI_SECRET_KEY", "").strip()
+        user_id = str((user or {}).get("id") or "")
+        if not (secret and user_id):
+            return ""
+        try:
+            scope = self._api_key_scope(self._effective_api_key(user))
+        except ValueError:
+            return ""
+        message = "\0".join(("anthropic-container", user_id, scope, container))
+        return hmac.new(secret.encode(), message.encode(), hashlib.sha256).hexdigest()
+
+    def _container_marker_value(self, user: Optional[dict], container_id: str) -> str:
+        container = f"{int(time.time()) + self.CONTAINER_LIFETIME_SECONDS}:{container_id}"
+        signature = self._container_signature(user, container)
+        return f"{signature}:{container}" if signature else ""
+
+    def _own_container_id(self, user: Optional[dict], marker_value: str) -> Optional[str]:
+        signature, _, container = marker_value.partition(":")
+        expected = self._container_signature(user, container)
+        if not expected or not hmac.compare_digest(signature.encode(), expected.encode()):
+            return None
+        valid_until, _, container_id = container.partition(":")
+        return container_id if int(valid_until) > time.time() else None
+
     def _create_metadata_marker(self, id: str, value: str, messagenum: int = 0) -> str:
 
         encoded_value = quote(value, safe="")
@@ -6882,7 +7515,8 @@ class Pipe:
     @staticmethod
     def _decode_block_payload(payload_b64: str) -> Optional[Any]:
         try:
-            return json.loads(base64.b64decode(payload_b64).decode("utf-8"))
+            block = json.loads(base64.b64decode(payload_b64).decode("utf-8"))
+            return without_file_refs(block) if _is_result_block(block) else block
         except Exception:
             return None
 
@@ -6955,7 +7589,11 @@ class Pipe:
             if not run_cmd:
                 return "Error: run_command callable is not available."
             if tool_input.get("restart"):
-                await run_cmd(command="cd ~")
+
+                try:
+                    await run_cmd(command="cd ~", wait=10)
+                except TypeError:
+                    await run_cmd(command="cd ~")
                 await self._emit_terminal_event(emitter, "run_command")
                 return "Bash session reset (working dir → $HOME)."
             command = tool_input.get("command", "")
@@ -6965,6 +7603,8 @@ class Pipe:
             result = await self._run_terminal_command(__tools__, command)
             await self._emit_terminal_event(emitter, "run_command")
             return result
+        except MachineOffline as e:
+            return f"Error: {e}"
         except Exception as e:
             logger.exception("bash dispatch failed")
             return f"Error executing bash command: {e}"
@@ -6985,6 +7625,9 @@ class Pipe:
             return self._stringify_terminal_result(raw)
         status = data.get("status")
         if status and status != "running":
+            return self._format_bash_process_result(data)
+        if data.get("note"):
+
             return self._format_bash_process_result(data)
 
         process_id = data["id"]
@@ -7048,12 +7691,12 @@ class Pipe:
             return True, None
 
         name = tool_call_data.get("name", "tool")
+
+        shown = tool_call_data.get("shown_input", tool_call_data.get("input"))
         try:
-            args = json.dumps(
-                tool_call_data.get("input") or {}, ensure_ascii=False, indent=2
-            )
+            args = json.dumps(shown or {}, ensure_ascii=False, indent=2)
         except (TypeError, ValueError):
-            args = str(tool_call_data.get("input"))
+            args = str(shown)
         if len(args) > 2000:
             args = args[:2000] + "\n… (truncated)"
 
@@ -7068,7 +7711,7 @@ class Pipe:
                         "tool_call": {
                             "id": tool_call_data.get("id"),
                             "name": name,
-                            "arguments": tool_call_data.get("input") or {},
+                            "arguments": shown or {},
                         },
                     },
                 }
@@ -7093,11 +7736,19 @@ class Pipe:
         tool_call_data: dict,
         awaitable: Awaitable[Any],
         timeout_s: Optional[float] = None,
+        ask: bool = True,
     ) -> tuple[dict, Any, Optional[Exception]]:
+        name, args, tool = tool_call_data.get("resolved") or ("", {}, {})
+        tool_id = tool.get("tool_id")
+        if timeout_s is None and tool_id in OWUI_WAITING_TOOL_IDS:
+            timeout_s = float("inf")
         if timeout_s is None:
             timeout_s = getattr(self.valves, "TOOL_CALL_TIMEOUT", self.TOOL_CALL_TIMEOUT)
+            timeout_s = max(timeout_s, _machine_wait_limit(name, args, tool))
 
-        approved, denial = await self._await_tool_approval(tool_call_data)
+        approved, denial = True, None
+        if ask and tool_id != "builtin:ask_user":
+            approved, denial = await self._await_tool_approval(tool_call_data)
         if not approved:
             if hasattr(awaitable, "close"):
                 awaitable.close()
@@ -7115,6 +7766,62 @@ class Pipe:
             )
         except Exception as e:
             return tool_call_data, None, e
+
+    @staticmethod
+    def _owui_user(user: Any) -> Any:
+        try:
+            from open_webui.models.users import UserModel
+
+            return UserModel(**{k: v for k, v in user.items() if k != "valves"})
+        except Exception:
+            return user
+
+    async def _finish_tool_result(
+        self,
+        request: Any,
+        metadata: Optional[dict],
+        user: Any,
+        emitter: Optional[Callable],
+        resolved: tuple,
+        raw: Any,
+    ) -> tuple[Any, list, list, list]:
+        name, args, tool = resolved
+        tool_type = (tool or {}).get("type") or "pipe"
+        result, images, on_machine_event = raw, [], None
+        if tool_type == "terminal" and isinstance(raw, tuple):
+            try:
+                from open_webui.utils.middleware import build_machine_file_tool_result, machine_event_handler
+
+                result = build_machine_file_tool_result(name, args, raw, tool, metadata) or raw
+                on_machine_event = machine_event_handler
+            except ImportError:
+                pass
+        elif tool_type == "mcp" and isinstance(raw, list):
+
+            images = [
+                self._build_tool_result_image_block(item["mimeType"].split("/", 1)[1], item["data"], user)
+                for item in raw
+                if isinstance(item, dict)
+                and item.get("type") == "image"
+                and item.get("mimeType") in self.ANTHROPIC_IMAGE_TYPES
+                and item.get("data")
+            ]
+        if not (PROCESS_TOOL_RESULT_AVAILABLE and request):
+            return (raw[0] if isinstance(raw, tuple) and raw else raw), [], [], images
+        try:
+            result, files, embeds = await process_tool_result(
+                request, name, result, tool_type, metadata=metadata, user=self._owui_user(user)
+            )
+        except Exception as e:
+            logger.warning(f"process_tool_result failed for '{name}': {e}")
+            return (raw[0] if isinstance(raw, tuple) and raw else raw), [], [], images
+        images.extend(self._tool_result_file_images(files, user))
+        if on_machine_event:
+            try:
+                await on_machine_event(name, args, result, emitter)
+            except Exception:
+                logger.debug("machine event for '%s' failed", name, exc_info=True)
+        return result, files or [], embeds or [], images
 
     @staticmethod
     def _parse_terminal_payload(raw: Any) -> Any:
@@ -7159,8 +7866,14 @@ class Pipe:
             meta_bits.append("truncated=true")
         if "timed_out_after_s" in data:
             meta_bits.append(f"timed_out_after_s={data['timed_out_after_s']}")
+        if data.get("note"):
+            meta_bits.append(f"process_id={data.get('id')}")
+            if data.get("log_path"):
+                meta_bits.append(f"log_path={data['log_path']}")
         if meta_bits:
             parts.append("[" + " ".join(meta_bits) + "]")
+        if data.get("note"):
+            parts.append(str(data["note"]))
 
         if not parts:
             return "(no output)"
@@ -7254,6 +7967,8 @@ class Pipe:
 
             else:
                 return f"Error: unsupported text_editor command '{command}'."
+        except MachineOffline as e:
+            return f"Error: {e}"
         except Exception as e:
             logger.exception("text_editor dispatch failed")
             return f"Error in text_editor.{tool_input.get('command', '?')}: {e}"
@@ -7594,6 +8309,42 @@ class Pipe:
                 continue
         return None
 
+    NEWEST_ALIASES = {
+        f"claude-{family}-newest": family for family in ("opus", "sonnet", "haiku", "fable")
+    }
+
+    @staticmethod
+    def _newest_of(family: str, model_ids) -> Optional[str]:
+
+        pattern = re.compile(rf"claude-{family}-(\d{{1,2}})(?:-(\d{{1,2}}))?(?:-(\d{{8}}))?")
+        found = [(match, i) for i in model_ids if (match := pattern.fullmatch(i))]
+        if not found:
+            return None
+        return max(found, key=lambda e: (int(e[0][1]), int(e[0][2] or 0), e[0][3] or ""))[1]
+
+    async def _ensure_model_capabilities(self) -> None:
+        if self._api_capabilities_cache or (getattr(self.valves, "ENABLED_MODELS", "") or "").strip():
+            return
+        if time.time() - Pipe._capabilities_failed_ts < self.CAPABILITIES_RETRY_SECONDS:
+            return
+        try:
+            await asyncio.wait_for(self._discover_anthropic_models(), self.CAPABILITIES_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
+            logger.warning("Model list did not load in time; using the built-in model data")
+        if not self._api_capabilities_cache:
+            Pipe._capabilities_failed_ts = time.time()
+
+    async def _resolve_newest_model(self, body: dict) -> dict:
+        requested = str(body.get("model") or "")
+        alias = requested.split("/")[-1]
+        family = self.NEWEST_ALIASES.get(alias)
+        if not family:
+            return body
+        ids = [m["id"].removeprefix("anthropic/") for m in await self._discover_anthropic_models()]
+        real = self._newest_of(family, ids) or self._newest_of(family, self.MODEL_CAPABILITY_OVERRIDES)
+        logger.info(f"Model {alias} resolved to {real}")
+        return {**body, "model": requested.removesuffix(alias) + real}
+
     @classmethod
     def _parse_api_capabilities(cls, model) -> dict:
         caps = getattr(model, "capabilities", None)
@@ -7701,7 +8452,33 @@ class Pipe:
         ]
         return hashlib.sha1("\x1f".join(parts).encode("utf-8")).hexdigest()
 
+    def _model_filter_allows(self, model_id: str) -> bool:
+        entries = [
+            e.strip().lower()
+            for e in (getattr(self.valves, "MODEL_FILTER", "") or "").split(",")
+            if e.strip()
+        ]
+        includes = [e for e in entries if not e.startswith("!")]
+        excludes = [e[1:].strip() for e in entries if e.startswith("!")]
+        model_id = model_id.lower()
+        if includes and not any(fnmatch.fnmatchcase(model_id, p) for p in includes):
+            return False
+        return not any(fnmatch.fnmatchcase(model_id, p) for p in excludes if p)
+
     async def get_anthropic_models(self) -> List[dict]:
+        models = await self._discover_anthropic_models()
+        if getattr(self.valves, "NEWEST_MODELS", False):
+            ids = [m["id"].removeprefix("anthropic/") for m in models]
+            models = models + [
+                self._build_openwebui_model_entry(
+                    alias, self.get_model_info(real), f"Claude {family.capitalize()} (newest)"
+                )
+                for alias, family in self.NEWEST_ALIASES.items()
+                if (real := self._newest_of(family, ids))
+            ]
+        return [m for m in models if self._model_filter_allows(m["id"].removeprefix("anthropic/"))]
+
+    async def _discover_anthropic_models(self) -> List[dict]:
 
         enabled_raw = getattr(self.valves, "ENABLED_MODELS", "") or ""
         if enabled_raw.strip():
@@ -7836,6 +8613,8 @@ class Pipe:
 
     TASK_MAX_TOKENS_CAP = 8192
 
+    TASK_THINKING_HEADROOM = 2048
+
     TASK_RESPONSE_SCHEMAS = {
         "title_generation": {
             "type": "object",
@@ -7912,25 +8691,39 @@ class Pipe:
             messages = body.get("messages", [])
             model_info = self.get_model_info(actual_model_name)
 
+            max_tokens = body.get("max_tokens") or model_info.get("max_tokens", 4096)
+            always_thinks = model_info.get("thinking_always_on") or model_info.get("thinking_cannot_be_off")
+            can_turn_off = model_info.get("thinking_on_by_default")
+            if always_thinks or can_turn_off:
+                max_tokens += self.TASK_THINKING_HEADROOM
+
             task_payload = {
                 "model": actual_model_name,
 
-                "max_tokens": min(
-                    body.get("max_tokens") or model_info.get("max_tokens", 4096),
-                    self.TASK_MAX_TOKENS_CAP,
-                ),
+                "max_tokens": min(max_tokens, self.TASK_MAX_TOKENS_CAP),
                 "messages": self._process_messages_for_task(messages),
                 "stream": False,
             }
 
+            if can_turn_off:
+                task_payload["thinking"] = {"type": model_info.get("thinking_off_type", "disabled")}
+
             response_schema = (
                 self.TASK_RESPONSE_SCHEMAS.get(task) if isinstance(task, str) else None
             )
+            if response_schema is None:
+
+                response_format = body.get("response_format")
+                if isinstance(response_format, dict) and response_format.get("type") == "json_schema":
+                    response_schema = (response_format.get("json_schema") or {}).get("schema")
+            output_config: dict[str, Any] = {}
+            if always_thinks and model_info.get("supports_effort"):
+                output_config["effort"] = "low"
             if response_schema and model_info.get("supports_structured_outputs"):
-                task_payload["output_config"] = {
-                    "format": {"type": "json_schema", "schema": response_schema}
-                }
+                output_config["format"] = {"type": "json_schema", "schema": response_schema}
                 logger.debug(f"Structured output enabled for task {task}")
+            if output_config:
+                task_payload["output_config"] = output_config
 
             task_system = self._extract_task_system(messages)
             if task_system:
@@ -7953,23 +8746,42 @@ class Pipe:
             api_key = self.valves.ANTHROPIC_API_KEY
             client = self._build_anthropic_client(api_key)
 
-            try:
-                response = await client.messages.create(**task_payload)
-            except Exception as struct_err:
-
-                if "output_config" not in task_payload:
-                    raise
-                logger.warning(
-                    f"Task {task} rejected with structured outputs, retrying "
-                    f"without: {struct_err}"
+            attempts = [task_payload]
+            if "format" in output_config:
+                plain = {k: v for k, v in task_payload.items() if k != "output_config"}
+                if "effort" in output_config:
+                    plain["output_config"] = {"effort": output_config["effort"]}
+                attempts.append(plain)
+            if "thinking" in attempts[-1] or "output_config" in attempts[-1]:
+                attempts.append(
+                    {k: v for k, v in task_payload.items() if k not in ("thinking", "output_config")}
                 )
-                task_payload.pop("output_config", None)
-                response = await client.messages.create(**task_payload)
+            while True:
+                task_payload = attempts.pop(0)
+                try:
+                    response = await client.messages.create(**task_payload)
+                except Exception as task_err:
+                    if not attempts:
+                        raise
+                    logger.warning(f"Task {task} rejected, retrying with fewer options: {task_err}")
+                    continue
+
+                if response.stop_reason == "schema_enforcement_failed" and attempts:
+                    logger.warning(f"Task {task}: schema_enforcement_failed, retrying without the schema")
+                    continue
+                break
+            if response.stop_reason == "max_tokens":
+                logger.warning(
+                    f"Task {task}: answer cut off at max_tokens={task_payload['max_tokens']}"
+                )
 
             text_parts = []
             for content_block in response.content:
                 if content_block.type == "text":
                     text_parts.append(content_block.text)
+
+            if "format" in task_payload.get("output_config", {}):
+                text_parts = text_parts[-1:]
 
             result = "".join(text_parts).strip()
 
@@ -8058,6 +8870,46 @@ class Pipe:
                 parts.append(text.strip())
 
         return "\n\n".join(parts)
+
+    _REFUSAL_LABELS = {
+        "cyber": "cybersecurity policy",
+        "cryptanalysis": "cryptanalysis policy",
+        "bio": "biological safety policy",
+        "frontier_llm": "frontier AI development policy",
+        "reasoning_extraction": "reasoning extraction policy",
+        "general_harms": "general harms policy",
+    }
+    _SCHEMA_FAILED_NOTE = (
+        "\n\n⚠️ Claude could not finish this answer in the required format "
+        "(schema_enforcement_failed), so it was discarded. Please try again."
+    )
+
+    _URL_BLOCKED_CODES = ("organization_url_fetch_disabled", "organization_media_urls_disabled")
+    _URL_BLOCKED_MESSAGE = (
+        "Image and document URLs are blocked for this Anthropic organization. "
+        "Upload the file to the chat instead of linking it."
+    )
+
+    @classmethod
+    def _refusal_message(cls, stop_details: Any) -> str:
+        category = getattr(stop_details, "category", None)
+        explanation = getattr(stop_details, "explanation", None)
+        logger.info(f"🚫 Refusal: category={category!r} explanation={len(explanation or '')}c")
+        message = f"⚠️ Request declined by Claude ({cls._REFUSAL_LABELS.get(category, 'content policy')})."
+        return f"{message}\n\n_{explanation}_" if explanation else message
+
+    @staticmethod
+    def _without_thinking(messages: list) -> list:
+        kept = []
+        for message in messages:
+            content = message.get("content")
+            if isinstance(content, list):
+                content = [b for b in content if b.get("type") not in ("thinking", "redacted_thinking")]
+                if not content:
+                    continue
+                message = {**message, "content": content}
+            kept.append(message)
+        return kept
 
     def _handle_message_start_usage(
         self,
@@ -8159,6 +9011,10 @@ class Pipe:
         public["completion_tokens"] = total_usage.get("_ctx_output", 0)
         return public
 
+    @staticmethod
+    async def _wait_before_retry(attempt: int) -> None:
+        await asyncio.sleep(min(2 ** (attempt - 1), 10) * random.uniform(0.8, 1.2))
+
     async def _handle_stream_exception(
         self,
         exc: Exception,
@@ -8179,6 +9035,10 @@ class Pipe:
             UnprocessableEntityError: f"\n\nError: Unprocessable entity. Reason: {getattr(exc, 'message', str(exc))}",
         }
 
+        if getattr(exc, "error_code", None) in self._URL_BLOCKED_CODES:
+            await self.handle_errors(exc, request_ctx.event_emitter)
+            return (False, retry_attempts, f"\n\nError: {self._URL_BLOCKED_MESSAGE}")
+
         for error_type, suffix in non_retry_map.items():
             if isinstance(exc, error_type):
                 await self.handle_errors(exc, request_ctx.event_emitter)
@@ -8195,6 +9055,7 @@ class Pipe:
                 retry_attempts += 1
                 if retry_attempts <= max_retries:
                     await status.activity(f"{status_label} ({retry_attempts}/{max_retries})")
+                    await self._wait_before_retry(retry_attempts)
                     return (True, retry_attempts, "")
 
                 await self.handle_errors(exc, request_ctx.event_emitter)
@@ -8220,6 +9081,7 @@ class Pipe:
                 await status.activity(
                     f"⏳ API overloaded (streaming), retrying... ({retry_attempts}/{max_retries})"
                 )
+                await self._wait_before_retry(retry_attempts)
                 return (True, retry_attempts, "")
 
             await self.handle_errors(exc, request_ctx.event_emitter)
@@ -8286,6 +9148,8 @@ class Pipe:
             elif sdk_stop == "pause_turn":
                 has_pending_tool_calls = True
                 await status.activity("⏳ Long-running turn paused, continuing...")
+            elif sdk_stop == "compaction":
+                has_pending_tool_calls = True
             elif sdk_stop in (
                 "max_tokens",
                 "refusal",
@@ -8305,21 +9169,19 @@ class Pipe:
                     await request_ctx.note("\n\n⚠️ Context window exceeded.")
                 elif sdk_stop == "refusal":
                     _stop_details = getattr(sdk_final_message, "stop_details", None)
-                    _category = getattr(_stop_details, "category", None) if _stop_details else None
-                    _explanation = getattr(_stop_details, "explanation", None) if _stop_details else None
-                    _REFUSAL_LABELS = {
-                        "cyber": "cybersecurity policy",
-                        "bio": "biological safety policy",
-                        "reasoning_extraction": "reasoning extraction policy",
-                    }
-                    _cat_label = _REFUSAL_LABELS.get(_category, "content policy") if _category else "content policy"
-                    _ref_msg = f"\u26a0\ufe0f Request declined by Claude ({_cat_label})."
-                    if _explanation:
-                        _ref_msg += f"\n\n_{_explanation}_"
+                    _ref_msg = self._refusal_message(_stop_details)
                     if request_ctx.items is not None:
                         await request_ctx.note("\n\n" + _ref_msg)
                     else:
                         await request_ctx.emit_block(_ref_msg)
+            else:
+
+                conversation_ended = True
+                request_ctx.state.tool_use.cancel_running()
+                if sdk_stop == "schema_enforcement_failed":
+                    await request_ctx.note(self._SCHEMA_FAILED_NOTE)
+                else:
+                    logger.warning(f"Unknown stop_reason '{sdk_stop}', ending the turn")
         elif not sdk_content:
             logger.warning(
                 f"⚠️ Empty API response (no stop_reason, no content). "
@@ -8355,7 +9217,10 @@ class Pipe:
         __event_emitter__: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
     ):
 
-        if isinstance(exception, RateLimitError):
+        if getattr(exception, "error_code", None) in self._URL_BLOCKED_CODES:
+            error_msg = str(exception)
+            user_msg = f"🌐 {self._URL_BLOCKED_MESSAGE}"
+        elif isinstance(exception, RateLimitError):
             error_msg = "Rate limit exceeded. Please wait before making more requests."
             user_msg = "⚠️ Rate limit reached. Please try again in a moment."
         elif isinstance(exception, AuthenticationError):
@@ -8524,7 +9389,7 @@ class Pipe:
             block_dict = self._api_block(block)
             if block_dict is not None:
                 blocks.append(block_dict)
-        return blocks
+        return open_calls_last(blocks)
 
     def _api_block(self, block) -> Optional[dict]:
         block_dict = block.model_dump(exclude_none=True)
@@ -8570,6 +9435,9 @@ class Pipe:
             __request__=__request__, __event_call__=__event_call__,
         )
         self._start_legacy_migration(str(body.get("model") or ""))
+        args["__owui_model__"] = body.get("model")
+        await self._ensure_model_capabilities()
+        body = args["body"] = await self._resolve_newest_model(body)
         if not self._streams_items(body, __event_emitter__, __metadata__, __task__, __request__):
             logger.debug("pipe(): text mode")
             return await self._pipe_run(**args)
@@ -8592,6 +9460,53 @@ class Pipe:
             and not internal
             and not _owui_version_below((0, 12, 2))
         )
+
+    @staticmethod
+    def _tool_limit_note(used: int, limit: int) -> str:
+        remaining = limit - used
+        if remaining == 1:
+            return (
+                f"[Tool call limit: {used}/{limit} used, 1 left. The turn ends after the next tool call. "
+                "Answer in text now instead of calling more tools, and suggest that the user continues if needed.]"
+            )
+        if 1 < remaining <= 5:
+            return f"[Tool call limit: {used}/{limit} used, {remaining} left. Plan the remaining tool calls carefully.]"
+        return ""
+
+    @staticmethod
+    async def _unfold_message_start(stream: Any):
+        pending_stop = None
+        async for event in stream:
+            event_type = getattr(event, "type", None)
+            if event_type == "message_stop" and pending_stop:
+                yield pending_stop
+                pending_stop = None
+            yield event
+            if event_type == "message_delta" and getattr(getattr(event, "delta", None), "stop_reason", None):
+                pending_stop = None
+            if event_type != "message_start":
+                continue
+            message = getattr(event, "message", None)
+            blocks = list(getattr(message, "content", None) or [])
+            for index, block in enumerate(blocks):
+                yield SimpleNamespace(type="content_block_start", index=index, content_block=block)
+                block_type = getattr(block, "type", None)
+                delta = None
+                if block_type == "text":
+                    delta = SimpleNamespace(type="text_delta", text=block.text)
+                elif block_type == "thinking":
+                    delta = SimpleNamespace(type="thinking_delta", thinking=block.thinking)
+                elif block_type == "server_tool_use":
+                    delta = SimpleNamespace(type="input_json_delta", partial_json=json.dumps(getattr(block, "input", None) or {}))
+                if delta is not None:
+                    yield SimpleNamespace(type="content_block_delta", index=index, delta=delta)
+                yield SimpleNamespace(type="content_block_stop", index=index, content_block=block)
+            if blocks and getattr(message, "stop_reason", None):
+                pending_stop = SimpleNamespace(type="message_delta", usage=None, delta=SimpleNamespace(
+                    stop_reason=message.stop_reason, container=getattr(message, "container", None),
+                    stop_details=getattr(message, "stop_details", None)))
+        if pending_stop:
+            yield pending_stop
 
     async def _item_events(self, items: Any, run: Any):
         task = asyncio.ensure_future(run)
@@ -8635,7 +9550,9 @@ class Pipe:
         __request__: Optional[Any] = None,
         __event_call__: Optional[Callable[[Dict[str, Any]], Awaitable[Any]]] = None,
         __items__: Any = None,
+        __owui_model__: Optional[str] = None,
     ):
+        __owui_model__ = __owui_model__ or body.get("model")
 
         request_ctx = PipeRequestContext(pipe=self, event_emitter=__event_emitter__)
         request_ctx.items = __items__
@@ -8712,38 +9629,6 @@ class Pipe:
                 __tools__ = await __tools__
 
             builtin_tools = {}
-            if BUILTIN_TOOLS_AVAILABLE and __request__:
-                try:
-
-                    memory_enabled = (
-                        __user__.get("settings", {}).get("ui", {}).get("memory", False)
-                        if __user__
-                        else False
-                    )
-
-                    builtin_tools = get_builtin_tools(
-                        __request__,
-                        {
-                            "__user__": __user__,
-                            "__event_emitter__": __event_emitter__,
-                            "__chat_id__": (
-                                __metadata__.get("chat_id") if __metadata__ else None
-                            ),
-                            "__message_id__": (
-                                __metadata__.get("message_id") if __metadata__ else None
-                            ),
-                        },
-                        features={"memory": memory_enabled},
-                        model={"info": {"meta": {"builtinTools": {"skills": False}}}},
-                    )
-                    if inspect.isawaitable(builtin_tools):
-                        builtin_tools = await builtin_tools
-                    logger.debug(
-                        f"Loaded {len(builtin_tools)} builtin tools: {list(builtin_tools.keys())}"
-                    )
-                except Exception as e:
-                    logger.warning(f"Could not load builtin tools: {e}")
-                    builtin_tools = {}
 
             metadata_tools = __metadata__.get("tools", {}) if __metadata__ else {}
             if metadata_tools:
@@ -8757,7 +9642,7 @@ class Pipe:
                     )
 
             if __tools__ and MODELS_AVAILABLE and _owui_version_below((0, 10, 0)):
-                openwebui_model_id = (__metadata__ or {}).get("model_id") or body.get("model")
+                openwebui_model_id = (__metadata__ or {}).get("model_id") or __owui_model__
                 try:
                     model = Models.get_model_by_id(openwebui_model_id) if openwebui_model_id else None
                     if inspect.isawaitable(model):
@@ -8873,12 +9758,32 @@ class Pipe:
             message_thread = MessageThread()
             if not getattr(self.valves, "ENABLE_MESSAGE_THREADS", False):
                 message_thread.disable()
+
+            attempt_text = ""
+            attempt_passthrough = 0
+
+            async def discard_attempt() -> None:
+                nonlocal has_pending_tool_calls, tool_calls, sdk_final_message
+                if final_text() != attempt_text:
+                    await emit_message_replace(attempt_text)
+                final_message[:] = [attempt_text] if attempt_text else []
+                text_state.reset_for_retry()
+                request_ctx.state.thinking.reset_for_retry()
+                server_tool_state.reset_for_retry()
+                tool_use_state.reset_for_retry(attempt_passthrough)
+                request_ctx.state.reset_current_block()
+                has_pending_tool_calls, tool_calls, sdk_final_message = False, [], None
+                if request_ctx.items is not None:
+                    request_ctx.items.rollback()
+
             while (
                 current_function_calls < max_function_calls
                 and not conversation_ended
                 and retry_attempts <= self.valves.MAX_RETRIES
             ):
                 tool_loop_iteration += 1
+                attempt_text = final_text()
+                attempt_passthrough = len(tool_use_state.passthrough_calls)
 
                 stream_output_tokens = 0
                 stream_web_search_requests = 0
@@ -8932,7 +9837,7 @@ class Pipe:
                     async with _stream_client.beta.messages.stream(
                         **_request
                     ) as stream:
-                        async for event in stream:
+                        async for event in self._unfold_message_start(stream):
                             event_type = getattr(event, "type", None)
                             stream_event_counts[event_type] = stream_event_counts.get(event_type, 0) + 1
                             logger.debug(f"Received stream event: {event_type} | counts: {stream_event_counts}")
@@ -9024,10 +9929,13 @@ class Pipe:
                                     delta_container_id = getattr(code_execution_container_id, "id", None) if hasattr(code_execution_container_id, "id") else (code_execution_container_id.get("id") if isinstance(code_execution_container_id, dict) else str(code_execution_container_id))
                                     if delta_container_id:
                                         current_container_id = payload_for_stream.get("container")
-                                        if current_container_id != delta_container_id:
+                                        if isinstance(current_container_id, dict):
+                                            current_container_id = current_container_id.get("id")
+                                        _marker_value = self._container_marker_value(__user__, delta_container_id)
+                                        if current_container_id != delta_container_id and _marker_value:
                                             _container_marker = self._create_metadata_marker(
                                                 "container_id",
-                                                delta_container_id,
+                                                _marker_value,
                                                 messagenum=len(
                                                     payload_for_stream.get("messages", [])
                                                 ),
@@ -9102,16 +10010,12 @@ class Pipe:
                                                 if isinstance(tool_result, OwuiToolBatch):
                                                     batch_shown = []
                                                     for entry in tool_result:
-                                                        text, files, embeds = entry["output"], [], []
-                                                        if PROCESS_TOOL_RESULT_AVAILABLE and __request__:
-                                                            try:
-                                                                text, files, embeds = await process_tool_result(
-                                                                    __request__, entry["tool_name"], entry["output"],
-                                                                    "pipe", metadata=__metadata__, user=__user__,
-                                                                )
-                                                            except Exception as e:
-                                                                logger.warning(f"process_tool_result failed for '{entry['tool_name']}': {e}")
-                                                        tool_result_images.extend(self._tool_result_file_images(files, __user__))
+                                                        text, files, embeds, images = await self._finish_tool_result(
+                                                            __request__, __metadata__, __user__, __event_emitter__,
+                                                            (entry["tool_name"], entry["arguments"], entry["tool"]),
+                                                            entry["output"],
+                                                        )
+                                                        tool_result_images.extend(images)
                                                         if not isinstance(text, str):
                                                             try:
                                                                 text = json.dumps(text, ensure_ascii=False)
@@ -9126,21 +10030,17 @@ class Pipe:
                                                     tool_result = tool_result.combined([s["text"] for s in batch_shown])
                                                     tool_result_files = [f for s in batch_shown for f in s["files"]]
                                                     tool_result_embeds = [e for s in batch_shown for e in s["embeds"]]
-                                                elif PROCESS_TOOL_RESULT_AVAILABLE and __request__:
-                                                    try:
-                                                        tool_result, tool_result_files, tool_result_embeds = (
-                                                            await process_tool_result(
-                                                                __request__,
-                                                                tool_name,
-                                                                tool_result,
-                                                                "pipe",
-                                                                metadata=__metadata__,
-                                                                user=__user__,
-                                                            )
-                                                        )
-                                                    except Exception as e:
-                                                        logger.warning(f"process_tool_result failed for '{tool_name}': {e}")
-                                                    tool_result_images = self._tool_result_file_images(tool_result_files, __user__)
+                                                else:
+                                                    (
+                                                        tool_result,
+                                                        tool_result_files,
+                                                        tool_result_embeds,
+                                                        tool_result_images,
+                                                    ) = await self._finish_tool_result(
+                                                        __request__, __metadata__, __user__, __event_emitter__,
+                                                        tool_call_data.get("resolved") or (tool_name, tool_input, None),
+                                                        tool_result,
+                                                    )
 
                                                 if tool_result_files and __event_emitter__:
                                                     await __event_emitter__(
@@ -9166,6 +10066,17 @@ class Pipe:
                                                         result_str = str(tool_result)
 
                                                 result_str = self._canonical_tool_result_text(result_str)
+                                                shown_result = result_str
+
+                                                if (
+                                                    completed_results == len(tool_use_state.running_tasks)
+                                                    and tool_use_id not in tool_use_state.programmatic_ids
+                                                ):
+                                                    limit_note = self._tool_limit_note(
+                                                        current_function_calls + completed_results, max_function_calls
+                                                    )
+                                                    if limit_note:
+                                                        result_str = f"{result_str}\n\n{limit_note}" if result_str else limit_note
 
                                                 result_content = self._convert_tool_result_content(result_str, __user__)
 
@@ -9185,7 +10096,7 @@ class Pipe:
                                                     request_ctx.items.batch_result(tool_use_id, result_block, batch_shown)
                                                 elif request_ctx.items is not None:
                                                     request_ctx.items.tool_result(
-                                                        tool_use_id, result_block, result_str,
+                                                        tool_use_id, result_block, shown_result,
                                                         files=tool_result_files, embeds=tool_result_embeds,
                                                     )
 
@@ -9291,18 +10202,7 @@ class Pipe:
 
                                     _snap = getattr(stream, "current_message_snapshot", None)
                                     _stop_details = getattr(_snap, "stop_details", None) if _snap else None
-                                    _category = getattr(_stop_details, "category", None) if _stop_details else None
-                                    _explanation = getattr(_stop_details, "explanation", None) if _stop_details else None
-                                    _REFUSAL_LABELS = {
-                                        "cyber": "cybersecurity policy",
-                                        "bio": "biological safety policy",
-                                        "reasoning_extraction": "reasoning extraction policy",
-                                    }
-                                    _cat_label = _REFUSAL_LABELS.get(_category, "content policy") if _category else "content policy"
-                                    _ref_msg = f"\u26a0\ufe0f Request declined by Claude ({_cat_label})."
-                                    if _explanation:
-                                        _ref_msg += f"\n\n_{_explanation}_"
-                                    logger.info(f"\U0001f6ab Refusal: category={_category!r} explanation={len(_explanation or '')}c")
+                                    _ref_msg = self._refusal_message(_stop_details)
                                     if request_ctx.items is not None:
                                         await request_ctx.note(_ref_msg)
                                     else:
@@ -9324,6 +10224,17 @@ class Pipe:
 
                                     has_pending_tool_calls = True
                                     logger.info("Compaction stop_reason — will auto-continue")
+                                elif stop_reason == "schema_enforcement_failed":
+
+                                    logger.warning("stop_reason schema_enforcement_failed: answer discarded")
+                                    await discard_attempt()
+                                    await request_ctx.note(self._SCHEMA_FAILED_NOTE)
+                                    conversation_ended = True
+                                elif stop_reason:
+
+                                    logger.warning(f"Unknown stop_reason '{stop_reason}', ending the turn")
+                                    tool_use_state.cancel_running()
+                                    conversation_ended = True
 
                             elif event_type == "message_stop":
                                 pass
@@ -9540,38 +10451,12 @@ class Pipe:
                                 f"⚠️ Final tool call available ({current_function_calls}/{max_function_calls} used)"
                             )
                             await asyncio.sleep(0.05)
-
-                            if not self.valves.ENABLE_PROGRAMMATIC_TOOL_CALLING:
-                                payload_for_stream["messages"].append(
-                                    {
-                                        "role": "user",
-                                        "content": [
-                                            {
-                                                "type": "text",
-                                                "text": f"⚠️ SYSTEM WARNING: Tool call limit nearly reached ({current_function_calls}/{max_function_calls} used). You have 1 tool call remaining. After the next tool use, the conversation will be automatically terminated. Please provide a comprehensive text response instead of calling more tools, and suggest the user continue manually if needed.",
-                                            }
-                                        ],
-                                    }
-                                )
                         elif remaining <= 5:
 
                             await status.activity(
                                 f"⚠️ {remaining} tool call(s) remaining ({current_function_calls}/{max_function_calls} used)"
                             )
                             await asyncio.sleep(0.05)
-
-                            if not self.valves.ENABLE_PROGRAMMATIC_TOOL_CALLING:
-                                payload_for_stream["messages"].append(
-                                    {
-                                        "role": "user",
-                                        "content": [
-                                            {
-                                                "type": "text",
-                                                "text": f"[SYSTEM: {remaining} tool call(s) remaining out of {max_function_calls}. Plan your remaining tool calls carefully.]",
-                                            }
-                                        ],
-                                    }
-                                )
 
                         has_pending_tool_calls = False
                         tool_calls = []
@@ -9602,6 +10487,9 @@ class Pipe:
                             )
                         has_pending_tool_calls = False
                         sdk_final_message = None
+
+                        if (payload_for_stream.get("tool_choice") or {}).get("type") in ("tool", "any"):
+                            payload_for_stream.pop("tool_choice")
                         text_state.reset_for_iteration()
                         continue
 
@@ -9619,22 +10507,14 @@ class Pipe:
                                 f"SDK blocks: {sdk_block_types}. "
                                 f"iter={tool_loop_iteration} "
                                 f"diag_records={len(cache_diagnostics_records)} "
-                                f"discarding {len(final_text())} char(s) of accumulated text. "
+                                f"discarding {len(final_text()) - len(attempt_text)} char(s) of accumulated text. "
                                 f"Auto-retrying ({retry_attempts}/{self.valves.MAX_RETRIES})..."
                             )
                             await status.activity(
                                 f"⚠️ Stream abgebrochen, Retry ({retry_attempts}/{self.valves.MAX_RETRIES})..."
                             )
 
-                            final_message.clear()
-                            sdk_final_message = None
-                            text_state.reset_for_retry()
-                            request_ctx.state.thinking.reset_for_retry()
-                            server_tool_state.reset_for_retry()
-                            request_ctx.state.reset_current_block()
-
-                            if request_ctx.items is not None:
-                                request_ctx.items.rollback()
+                            await discard_attempt()
                             continue
                         else:
                             logger.error(
@@ -9652,41 +10532,54 @@ class Pipe:
                     if message_thread.threaded and isinstance(e, (BadRequestError, NotFoundError)):
                         logger.warning(f"[THREAD] threaded request rejected, sending the full conversation: {e}")
                         message_thread.disable()
-                        if request_ctx.items is not None:
-                            request_ctx.items.rollback()
+                        await discard_attempt()
                         continue
 
-                    _thinking_cfg = payload_for_stream.get("thinking")
-                    if (
-                        isinstance(e, BadRequestError)
-                        and "bound to a different conversation" in str(e)
-                        and isinstance(_thinking_cfg, dict)
-                        and "block_binding" not in _thinking_cfg
+                    if isinstance(e, BadRequestError) and "bound to a different conversation" in str(e):
+                        _thinking_cfg = payload_for_stream.get("thinking")
 
-                        and _thinking_cfg.get("type") != "between_tools"
-                    ):
-                        logger.warning(
-                            "[THINKING-BINDING] prompt prefix changed since earlier thinking "
-                            "blocks were produced; retrying with prefix_mismatch_behavior=drop_block"
-                        )
-                        payload_for_stream["thinking"] = {
-                            **_thinking_cfg,
-                            "block_binding": {"prefix_mismatch_behavior": "drop_block"},
-                        }
-                        _betas = list(payload_for_stream.get("betas") or [])
-                        if "thinking-binding-controls-2026-08-01" not in _betas:
-                            _betas.append("thinking-binding-controls-2026-08-01")
-                        payload_for_stream["betas"] = _betas
-                        if request_ctx.items is not None:
-                            request_ctx.items.rollback()
-                        continue
+                        if _thinking_cfg is None and self.get_model_info(payload_for_stream["model"]).get(
+                            "supports_adaptive_thinking"
+                        ):
+                            _thinking_cfg = {"type": "adaptive"}
+                        if (_thinking_cfg or {}).get("type") in ("adaptive", "enabled"):
+                            if "block_binding" not in _thinking_cfg:
+                                logger.warning(
+                                    "[THINKING-BINDING] prompt prefix changed since earlier thinking "
+                                    "blocks were produced; retrying with prefix_mismatch_behavior=drop_block"
+                                )
+                                payload_for_stream["thinking"] = {
+                                    **_thinking_cfg,
+                                    "block_binding": {"prefix_mismatch_behavior": "drop_block"},
+                                }
+                                _betas = list(payload_for_stream.get("betas") or [])
+                                if "thinking-binding-controls-2026-08-01" not in _betas:
+                                    _betas.append("thinking-binding-controls-2026-08-01")
+                                payload_for_stream["betas"] = _betas
+                                await discard_attempt()
+                                continue
+                        else:
+                            _messages = payload_for_stream["messages"]
+                            _history = self._without_thinking(_messages[:items_base])
+                            _kept = _history + self._without_thinking(_messages[items_base:])
+                            if _kept != _messages:
+                                logger.warning(
+                                    "[THINKING-BINDING] prompt prefix changed and thinking is off; "
+                                    "retrying without the replayed thinking blocks"
+                                )
+                                payload_for_stream["messages"] = _kept
+                                items_base = len(_history)
+                                await discard_attempt()
+                                continue
 
                     _err = str(e).lower()
                     _tools = payload_for_stream.get("tools") or []
                     if (
                         isinstance(e, BadRequestError)
-                        and "not enabled" in _err
-                        and ("web fetch" in _err or "web_fetch" in _err)
+                        and (
+                            getattr(e, "error_code", None) == "organization_url_fetch_disabled"
+                            or ("not enabled" in _err and ("web fetch" in _err or "web_fetch" in _err))
+                        )
                         and any(t.get("name") == "web_fetch" for t in _tools)
                     ):
                         logger.warning(f"[WEB-FETCH] disabled for this organization, retrying without it: {e}")
@@ -9695,12 +10588,12 @@ class Pipe:
                             payload_for_stream.pop("tools")
                             payload_for_stream.pop("tool_choice", None)
                         await status.notification(
-                            "Web fetch is turned off for this Anthropic organization - "
-                            "answering without it. Turn off the WEB_FETCH valve to skip this retry.",
+                            "Fetching URLs is turned off for this Anthropic organization - answering "
+                            "without web fetch. An organization admin can allow it in the Claude Console; "
+                            "with the WEB_FETCH valve off the pipe no longer asks for it.",
                             type="warning",
                         )
-                        if request_ctx.items is not None:
-                            request_ctx.items.rollback()
+                        await discard_attempt()
                         continue
 
                     if isinstance(e, RateLimitError) and payload_for_stream.get("speed") == "fast":
@@ -9715,8 +10608,7 @@ class Pipe:
                             "falling back to standard speed.",
                             type="warning",
                         )
-                        if request_ctx.items is not None:
-                            request_ctx.items.rollback()
+                        await discard_attempt()
                         continue
 
                     await _finalize_open_code_block(request_ctx)
@@ -9727,8 +10619,7 @@ class Pipe:
                         request_ctx=request_ctx,
                     )
                     if should_retry:
-                        if request_ctx.items is not None:
-                            request_ctx.items.rollback()
+                        await discard_attempt()
                         continue
                     if response_suffix:
                         if request_ctx.items is not None:
@@ -9763,6 +10654,8 @@ class Pipe:
             return final_text()
 
         final_status = "✅ Response Complete"
+        if total_usage and __owui_model__ != body.get("model"):
+            total_usage["model"] = body["model"].split("/")[-1]
 
         if include_usage and total_usage and getattr(__user__["valves"], "SHOW_COST", True):
             cost_breakdown = self._model_pricing().breakdown(body["model"].split("/")[-1], total_usage)
@@ -9977,7 +10870,7 @@ class Pipe:
                 "id": f"chatcmpl-{run_id}",
                 "object": "chat.completion",
                 "created": int(time.time()),
-                "model": body.get("model", ""),
+                "model": __owui_model__ or "",
                 "choices": [
                     {
                         "index": 0,

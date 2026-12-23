@@ -4,7 +4,7 @@ id: anthropic_new
 author: Podden (https://github.com/Podden/)
 github: https://github.com/Podden/openwebui_anthropic_api_manifold_pipe
 original_author: Balaxxe (Updated by nbellochi)
-version: 0.11.3
+version: 0.12.0
 license: MIT
 requirements: pydantic>=2.0.0, anthropic~=2.7, pillow-heif>=0.18.0
 environment_variables:
@@ -37,31 +37,36 @@ Supports:
 - Programmatic Tool Calling (tools callable from code execution)
 - Server-side fallback on safety refusals
 
-Changelog (older versions: CHANGELOG.md in the repository):
-v0.11.3
-- Images a local tool returns as base64 data URIs reach the model. OpenWebUI moves them out of the tool result before the pipe sees it ("[image]" on 0.12 and 0.13, "Image file read successfully." on older versions), so Claude got the placeholder only. They now go into the tool result as image blocks; the chat shows them as before. A tool called from code execution (programmatic tool calling) keeps the text, the API takes no images there (#61, reported by @SPI-git-devel).
-- LEGACY_CHAT_MIGRATION includes chats made through workspace models (Workspace > Models) whose base model is one of the pipe's models. OpenWebUI stores the workspace model's id on those messages, so the migration found 0 chats there. If a dry run already wrote `anthropic_pipe_legacy_migration_<id>.dryrun.json` to OpenWebUI's data directory, delete it to run it again (#60, reported by @MarshalX).
+Changelog (older versions: README.md in the repository):
+v0.12.0 (OpenWebUI 0.14.3; 0.13 keeps working)
+- Claude Opus 5.6 and Sonnet 5.6: model data, prices, advisor pairs and refusal fallbacks. Both reject a request whose system prompt, tools or older messages changed since a thinking block was signed; the pipe tells the API to drop such blocks instead. Neither accepts a forced tool: with the Web Search button on, Claude decides itself whether to search. With thinking off they run at effort low.
+- New valve NEWEST_MODELS (off by default): adds one entry each for the newest Opus, Sonnet, Haiku and Fable. Icon, filters, access and position are set once and stay when a new model comes out. Behaviour and price change with the model behind the entry.
+- New toggle filter "Anthropic Effort": pick the effort level from the chat input. It turns thinking on.
+- THINKING_DISPLAY has a new option "titles": short titles of the thinking steps as status line.
+- Chats with an attached file keep their prompt cache from the second message on. OpenWebUI 0.14 removes its file list from the text it reports, so the pipe moved the list and the cached prefix changed.
+- Open Terminal: commands may run as long as their own `wait` allows (300 s by default) instead of being cut after TOOL_CALL_TIMEOUT. Background commands on OpenWebUI 0.14 are reported once, not twice. ask_user, delegate_task and run_program have no pipe timeout.
+- Tools: OpenWebUI 0.14's new builtin tools are known to tool search, wrong arguments to a builtin return OpenWebUI's error text, and a tool the admin switched off for a model can no longer be reached through the fallback.
+- The Web Search button forces a search again when thinking is off (Opus 5, Sonnet 5, Haiku 5.5). With thinking on, and on models that reject a forced tool (Opus 5.5 / 5.6, Sonnet 5.5 / 5.6, Fable and Mythos 5.1 / 5.2), Claude decides itself.
+- Files API mode (toggle or USE_FILES_API) uploads every attached file, not only those with "Use Full Document", and keeps the upload in its message on later turns. No more 400 when OpenWebUI adds its skills list; a failed upload shows a notification. With the USE_FILES_API valve the file's text no longer goes out as well: Claude reads the file in its container.
+- Attached files are only read if the user may read them, by OpenWebUI's own rule (owner, admin, or shared with the user). Until now a file id from the client was enough. A refused file is left out and the user is told.
+- Security: a code execution container is only reused by the user and API key it was started for, for 29 days. The marker in the chat is signed with WEBUI_SECRET_KEY; before, a cloned chat led into the container of the original author. Running chats start one new container; without WEBUI_SECRET_KEY every turn does.
+- Several tool calls one after the other in one code execution script work. Before, the same request was repeated until MAX_TOOL_CALLS.
+- Later turns keep a script whose calls finished one after the other, with its results. OpenWebUI dropped it from the history.
+- After an update or restart the pipe loads the model data with the first message. Before, programmatic tool calling stayed off until somebody opened the model list.
+- Fixed a 400 ("tool_use ids were found without tool_result blocks") when Claude called a tool from code execution while a web search ran in the same answer.
+- Sonnet 5.5 and Haiku 5.5 sometimes put all tool arguments under one extra `params` key. The pipe unwraps them, so the call no longer fails and costs another round.
+- Audio and video attachments reach Claude as their stored transcript, or as a clear note if there is none.
+- The pipe waits about 1, 2 and 4 seconds between its own retries when Anthropic is overloaded or the connection fails; before, they followed each other without a pause.
+- An unknown stop reason ends the answer and keeps its text. A retry after a broken stream keeps the text of earlier rounds.
+- LEGACY_CHAT_MIGRATION is skipped on OpenWebUI below 0.12.2: version 0.11.0 replaces the whole chat when the pipe writes it back.
 
-v0.11.2
-- WEB_SEARCH now means: Anthropic web search replaces OpenWebUI's search_web / fetch_url. While web_search / web_fetch go out, OpenWebUI's two tools are dropped from the request. New valve CODE_EXECUTION (on by default) does the same for the Code Interpreter button: it turns on Anthropic code execution instead of OpenWebUI's execute_code, and the pyodide note OpenWebUI appends to the system prompt for its tool is removed.
-- The Web Search and Code Interpreter buttons work without the Companion Filter: the pipe reads them itself. The filter is only needed with function calling set to "legacy".
-- The model's Builtin Tools switches apply: with Web Search off the model gets neither web_search nor web_fetch (even with WEB_SEARCH on or the web search toggle), with Code Interpreter off no code execution on request. Files API uploads and programmatic tool calling still turn code execution on, they need it.
-- A chat started with another model can carry its calls to search_web or OpenWebUI's call_tool. Claude copied them, got "not available ... not configured" and answered without searching. A call to a replaced tool now gets "Use the 'web_search' tool instead" (only when that tool is in the request), a call_tool the request does not offer says to call tools by name.
+v0.11.7
+- New valve MODEL_FILTER: narrows the model list the pipe shows in OpenWebUI. Comma-separated ids or patterns (* ? [), case-insensitive; a leading ! hides matches, e.g. `!claude-*-4-*, !claude-opus-5` keeps every model except the 4.x generation and Opus 5. Applies to ENABLED_MODELS too; empty shows all models as before. A hidden model is gone from OpenWebUI as a whole: an old chat on it continues with another model without a notice (OpenWebUI 0.14.3), and the API answers "Model not found", until it is listed again.
 
-v0.11.1
-- Claude Fable 5.2 and Mythos 5.2: model data, prices ($8 / $40 per MTok, fast mode $16 / $80) and fast mode, which needs no beta header there. Thinking cannot be switched off on them; with the thinking toggle off the pipe sends effort `low`, as on Opus 5.5.
-- Advisor pairs follow Anthropic's current table: Fable 5.2 can advise every model, a Fable 5.2 chat model takes only Fable / Mythos 5.2, Opus 5.5 gets an advisor (the tool was skipped there before), and Sonnet 4.6 / 5 / 5.5, Haiku 5.5 and Opus 4.6 are selectable advisors. An invalid pair still falls back to the strongest valid advisor.
-- New valve ENABLE_MESSAGE_THREADS (beta, off by default): inside a tool loop the pipe sends only the new tool results instead of the whole conversation on every request, so requests get smaller. Measured with about 25k tokens of context it is not faster, and after a web search the next request writes the search result to the cache again (an API-side miss, reported to Anthropic), so it stays off unless your loops are long and search-free. Anthropic holds the conversation in memory for up to an hour (not eligible for zero data retention). Not used together with compaction; any thread error falls back to full requests.
-- OpenWebUI 0.13 puts the skill list, memories and attached knowledge after the user's message as hidden tool results. The pipe took that tool result for the user's message: retrieved file context (RAG) ended up inside the cached prefix, so every follow-up in a chat with files re-wrote the conversation instead of reading it from the prompt cache, and a newly attached full-context file was placed on the tool result. Both now go by the message the user wrote. OpenWebUI 0.12 behaves as before.
-- OpenWebUI 0.13: Tool Call Labels show on the pipe's tool calls, and the label and approval fields OpenWebUI adds to tool schemas no longer reach the tool. Tool permission mode "Auto" is honoured: a tool runs unasked only when the model marks the call as needing no approval, otherwise the pipe asks.
-- The chat migration from 0.11.0 (LEGACY_CHAT_MIGRATION) stopped with an error on OpenWebUI 0.12.4 and newer, which renamed a database call; neither the dry run nor `on` did anything there. It runs again; chatting was not affected.
-- OpenWebUI 0.13.1 Tool Search: `call_tool` now takes a batch (`calls`: list of tool_name + params). The pipe only knew the single-call form, so every deferred tool failed with "call_tool requires tool_name and params". The calls run in order; each shows as its own tool with its own result and card, as in OpenWebUI's own loop, while the API gets one call with one combined result, so the replay and the prompt cache are unchanged. OpenWebUI 0.13.0 and older keep the single-call form.
-- Tool Rich UI (HTML cards such as a weather widget) shows again in chats with output items: the embeds and files a tool returns now sit on its result item, as OpenWebUI's own connections store them. Since 0.11.0 they were dropped there.
-- OpenWebUI Tool Search: the call shows as the tool it ran (e.g. get_weather) instead of a hidden call_tool, like OpenWebUI's own loop; the replay still sends the API's call_tool.
-- Tool calls carry started_at / ended_at / duration. OpenWebUI's Stop handling uses them to tell "outcome unknown" from "not executed", its analytics show the time.
-- Without the token display (SHOW_TOKEN_COUNT `Off`) a turn ends without the "✅ Response Complete" line, like OpenWebUI's own connections. OpenWebUI's own finished statuses (e.g. retrieved sources), notices and a web search's source list stay visible.
-- Number valves show as sliders on OpenWebUI 0.12.5+ (thinking budget, max uses, retries).
-- Cache diagnostics goes out without its beta header (generally available). Requirement raised to `anthropic~=2.7`; OpenWebUI installs it when it loads the pipe.
+v0.11.6
+- Files OpenWebUI puts into the prompt whole are cached: those chosen with "Use Full Document" as before, and now also those under OpenWebUI's full-text threshold (Admin > Documents > Full Text Threshold), recognised from the sources OpenWebUI reports. They were re-sent uncached on every turn.
+- With "Always use full context" (Admin > Documents) on, each attached file goes as its stored text in one cached block instead of all its chunks uncached on every turn. PDFs stay text there: native upload is still the "Use Full Document" click, so a long book does not hit the API's 100-page limit for native PDFs.
+- A file keeps the form of its first turn (native PDF or text) for the whole chat. Switching USE_PDF_NATIVE_UPLOAD mid-chat sent a "Use Full Document" PDF twice, as document and as text.
 
 """
 
@@ -71,13 +76,17 @@ import base64
 import traceback
 import inspect
 import hashlib
+import hmac
+import fnmatch
 from datetime import datetime
+from types import SimpleNamespace
 from collections.abc import Awaitable
 import asyncio
 import contextvars
 import html
 import json
 import logging
+import random
 import time
 from dataclasses import dataclass, field
 from urllib.parse import quote, unquote
@@ -149,8 +158,14 @@ PATTERN_EMPTY_CONTEXT = re.compile(r"<context>\s*</context>", flags=re.DOTALL)
 # Pattern to find remaining source tags (for checking if all were removed)
 PATTERN_SOURCE_TAGS = re.compile(r"<source[^>]*>.*?</source>", flags=re.DOTALL)
 
-# RAG message detection: matches "### Task:...<context>...</context>" blocks
-PATTERN_RAG_MESSAGE = re.compile(r"### Task:.*?<context>.*?</context>", re.DOTALL)
+# RAG template fallback, for requests without the metadata signal (see
+# _split_rag_into_trailing_block). OpenWebUI's default template opened with
+# "### Task:" up to 0.13.4; 0.13.5 opens with the sentence below, which itself
+# mentions <context> once before the real one.
+PATTERN_RAG_MESSAGE = re.compile(
+    r"(?:### Task:|Answer the user's message using the sources inside <context>).*?<context>.*?</context>",
+    re.DOTALL,
+)
 
 # Pattern to strip OpenWebUI <details type="tool_calls"> blocks from conversation history.
 # These are UI-rendering artifacts that cause Claude 4.6 models to pattern-match and
@@ -268,36 +283,64 @@ ANTHROPIC_SERVER_TOOL_NAMES = [
     "computer",
 ]
 
+# Seeds the TOOL_SEARCH_EXCLUDE_TOOLS default and its options. Builtins newer
+# than this list are recognised at runtime by their tool_id (request/tools.py);
+# `python helpers/owui_builtin_tool_names.py` prints the checkout's set, and
+# test_builtin_tool_names fails when this list falls behind it.
 OPENWEBUI_BUILTIN_TOOL_NAMES = [
     "add_memory", "ask_user", "calculate_timestamp", "create_automation",
-    "create_calendar_event", "create_tasks", "delegate_task",
+    "create_calendar_event", "create_tasks", "create_tool", "delegate_task",
     "delete_automation", "delete_calendar_event", "delete_memory",
     "edit_image", "execute_code", "fetch_url", "generate_image",
-    "get_current_timestamp", "grep_chat_files", "grep_knowledge_files",
+    "generate_video", "get_current_timestamp", "grep_chat_files",
+    "grep_knowledge_files", "grep_skill_files",
     "list_automations", "list_chat_files", "list_knowledge",
     "list_knowledge_bases", "list_memories", "list_memory_paths",
     "notify", "query_chat_files", "query_knowledge_bases",
-    "query_knowledge_files", "read_memory_path", "replace_memory_content",
-    "replace_note_content", "search_calendar_events",
+    "query_knowledge_files", "read_memory_path", "render_visualization",
+    "replace_memory_content", "replace_note_content", "search_calendar_events",
     "search_channel_messages", "search_channels", "search_chats",
     "search_knowledge_bases", "search_knowledge_files", "search_memories",
-    "search_notes", "search_web", "timer", "toggle_automation",
+    "search_notes", "search_users", "search_web", "send_message", "timer",
+    "toggle_automation",
     "update_automation", "update_calendar_event", "update_memory",
     "update_task", "view_channel_message", "view_channel_thread",
     "view_chat", "view_file", "view_knowledge_file", "view_note",
     "view_skill", "read_skill_file", "create_skill", "update_skill_files",
     "write_note",
+    # OpenWebUI 0.14
+    "list_calendars", "manage_artifact", "manage_automation",
+    "manage_calendar_event", "manage_canvas", "manage_model", "manage_note",
+    "manage_task", "manage_tool", "run_program", "search_artifacts",
+    "search_canvases", "search_tasks", "write_todos",
     # Open Terminal / kb tools
     "kb_exec",
     "display_file", "get_process_status", "glob_search", "grep_search",
     "kill_process", "list_files", "list_processes", "read_file",
     "replace_file_content", "run_command", "send_process_input",
-    "write_file",
+    "write_file", "match_files", "search_files", "read_user_terminal",
+    "send_user_terminal_input",
 ]
 
-DEFAULT_TOOL_SEARCH_EXCLUDE_TOOLS = (
-    ANTHROPIC_SERVER_TOOL_NAMES + OPENWEBUI_BUILTIN_TOOL_NAMES
-)
+# About 5,000 characters of definition each: tool search may defer them unless the user adds them here.
+OPENWEBUI_DEFERRABLE_BUILTIN_TOOL_NAMES = frozenset({"manage_artifact", "manage_canvas"})
+
+DEFAULT_TOOL_SEARCH_EXCLUDE_TOOLS = ANTHROPIC_SERVER_TOOL_NAMES + [
+    n for n in OPENWEBUI_BUILTIN_TOOL_NAMES if n not in OPENWEBUI_DEFERRABLE_BUILTIN_TOOL_NAMES
+]
+
+# Listed since v0.11.4 or later. A TOOL_SEARCH_EXCLUDE_TOOLS value a user saved before
+# cannot contain them, so they stay loaded whatever the stored list says.
+# ponytail: removing one of these from the valve does not defer it; names added
+# in later versions go here too, a version-stamped valve if opt-out is needed.
+OPENWEBUI_BUILTIN_TOOL_NAMES_SINCE_0_11_4 = frozenset({
+    "create_tool", "generate_video", "grep_skill_files", "render_visualization",
+    "search_users", "send_message", "match_files", "search_files",
+    "read_user_terminal", "send_user_terminal_input",
+    "list_calendars", "manage_automation", "manage_calendar_event",
+    "manage_model", "manage_note", "manage_task", "manage_tool", "run_program",
+    "search_artifacts", "search_canvases", "search_tasks", "write_todos",
+})
 
 # OpenWebUI >= 0.12 Tool Search (open_webui/utils/tool_search.py): its
 # search tool, its `call_tool` dispatcher (0.12.3+) and the `<available_tools>`
@@ -622,15 +665,6 @@ class EncryptedStr(str):
         )
 
 
-# Import OpenWebUI builtin tools helper
-try:
-    from open_webui.utils.tools import get_builtin_tools
-
-    BUILTIN_TOOLS_AVAILABLE = True
-except ImportError:
-    get_builtin_tools = None
-    BUILTIN_TOOLS_AVAILABLE = False
-
 # Appended to the system prompt by OpenWebUI when the Code Interpreter button is
 # on (pyodide engine); removed again when Anthropic code execution replaces it.
 try:
@@ -721,6 +755,7 @@ class ThinkingState:
     last_block: str = ""
 
     def reset_for_retry(self) -> None:
+        self.is_active = False
         self.message = ""
         self.signature = ""
         self.start_time = None
@@ -763,6 +798,20 @@ class ToolUseState:
         self.programmatic_ids = set()
         # `passthrough_calls` deliberately survives: it is the turn's result,
         # not per-iteration bookkeeping, and is read after the loop ends.
+
+    def cancel_running(self) -> None:
+        for task in self.running_tasks:
+            if not task.done():
+                task.cancel()
+
+    def reset_for_retry(self, passthrough_mark: int = 0) -> None:
+        self.cancel_running()
+        self.reset_for_iteration()
+        self.tools_buffer = ""
+        self.input_buffer = ""
+        del self.passthrough_calls[passthrough_mark:]
+        if not self.passthrough_calls:
+            self.text_before_passthrough = None
 
 
 @dataclass
@@ -877,6 +926,8 @@ class PipeRequestContext:
     builtin_tools: Dict[str, Any] = field(default_factory=dict)
     api_tool_names: List[str] = field(default_factory=list)
     offered_tool_names: set = field(default_factory=set)
+    # tool_id -> message of computers that turned out to be offline in this run.
+    offline_machines: Dict[str, str] = field(default_factory=dict)
     api_key: str = ""
 
     # Persistence throttle for progress re-renders (see REPLACE_PERSIST_INTERVAL)
@@ -1002,6 +1053,20 @@ class PipeRequestContext:
 # below PipeRequestContext because they annotate `ctx: PipeRequestContext`.
 
 # BEGIN GENERATED SECTION: anthropic_pipe.request_payload
+# Fallback models the API permits per requested model (docs: refusals-and-fallback/
+# reference/fallback-models, 2026-12-23). Any other pin is a 400.
+PERMITTED_REFUSAL_FALLBACKS = {
+    "claude-fable-5-2": ("claude-fable-5-1", "claude-opus-5", "claude-opus-4-8"),
+    "claude-fable-5-1": ("claude-opus-5", "claude-opus-4-8"),
+    "claude-fable-5": ("claude-opus-5", "claude-opus-4-8"),
+    "claude-opus-5-6": ("claude-opus-5-5", "claude-opus-5", "claude-opus-4-8"),
+    "claude-opus-5-5": ("claude-opus-5", "claude-opus-4-8"),
+    "claude-opus-5": ("claude-opus-4-8",),
+    "claude-sonnet-5-6": ("claude-sonnet-5-5", "claude-sonnet-5"),
+    "claude-sonnet-5-5": ("claude-sonnet-5",),
+}
+
+
 async def create_request_payload(
     pipe,
     body: Dict,
@@ -1117,17 +1182,29 @@ async def create_request_payload(
             )
 
         thinking_display = __user__["valves"].THINKING_DISPLAY
-        if thinking_display in ("omitted", "summarized", "updates"):
+        if thinking_display in ("omitted", "summarized", "updates", "titles"):
             thinking_config["display"] = thinking_display
 
         # Replayed thinking blocks are bound to the request prefix (system,
-        # tools, earlier messages) on Fable 5.1 / Opus 5.5. block_binding is
-        # deliberately NOT sent here: on accounts created before 2026-08-31 it
-        # opts the request in to the check, and blocks the model could still
-        # read get dropped (live-verified 2026-09-22). Newer accounts get a 400
-        # instead, which the orchestrator retries once with drop_block.
+        # tools, earlier messages). OpenWebUI owns that prefix and changes it
+        # (tool toggles, RAG context, its own compaction), so models that
+        # always enforce the check get drop_block up front; otherwise an
+        # affected chat pays a failed request on every turn. On the others
+        # (Fable 5.1, Opus 5.5, ...) block_binding is deliberately NOT sent: on
+        # accounts created before 2026-08-31 it opts the request in to the
+        # check, and blocks the model could still read get dropped
+        # (live-verified 2026-09-22). Newer accounts get a 400 instead, which
+        # the orchestrator retries once with drop_block.
+        if model_info.get("prefix_check_enforced") and thinking_config["type"] == "adaptive":
+            thinking_config["block_binding"] = {"prefix_mismatch_behavior": "drop_block"}
 
         payload["thinking"] = thinking_config
+    elif model_info.get("prefix_check_enforced"):
+        # Mythos 5.1 with the toggle off: it thinks anyway, adaptive is its default.
+        payload["thinking"] = {
+            "type": "adaptive",
+            "block_binding": {"prefix_mismatch_behavior": "drop_block"},
+        }
     elif model_info.get("thinking_on_by_default"):
         # Opus 5 / Sonnet 5 think unless told otherwise, so simply omitting the
         # `thinking` field no longer honours the toggle — send the explicit
@@ -1146,20 +1223,33 @@ async def create_request_payload(
             effort_config = {"effort": "high"}
 
     raw_messages = body.get("messages", []) or []
+    refused_files: set = set()
+    __files__, _ = await pipe._drop_unreadable_files(__files__, [], __user__, status, refused_files)
+    await pipe._replace_media_parts(raw_messages, __metadata__, __user__, __files__, status)
 
     system_messages, processed_messages, previous_marker_metadata = (
-        pipe._convert_messages_to_claude_format(raw_messages)
+        pipe._convert_messages_to_claude_format(raw_messages, __metadata__)
+    )
+    _, previous_marker_metadata = await pipe._drop_unreadable_files(
+        [], previous_marker_metadata, __user__, status, refused_files
     )
     new_marker_metadata: List[str] = []
 
     # Extract container_id from previous metadata markers for multi-turn container reuse
     previous_container_id = None
+    container_since = None  # messages in the request that created it
     for metadata_entry in previous_marker_metadata:
         # Format: "N:container_id:ENCODED_VALUE"
         parts = metadata_entry.split(":", 2)
         if len(parts) >= 3 and parts[1] == "container_id":
-            previous_container_id = unquote(parts[2])
-            logger.debug(f"📦 Restored container_id from marker: {previous_container_id}")
+            own_container_id = pipe._own_container_id(__user__, unquote(parts[2]))
+            if own_container_id:
+                if own_container_id != previous_container_id:
+                    container_since = int(parts[0])
+                previous_container_id = own_container_id
+                logger.debug(f"📦 Restored container_id from marker: {previous_container_id}")
+            else:
+                logger.info("📦 Ignored a container marker that is unsigned, too old or not this user's")
 
     # Track if Files API uploaded any files (for auto-enabling code execution)
     has_files_api_uploads = False
@@ -1191,6 +1281,27 @@ async def create_request_payload(
             "Enable OpenWebUI Files support or disable Files API mode for this request."
         )
 
+    # Files API mode: every attached file goes to Claude's container, and only
+    # there -- its text is cut from OpenWebUI's sources. Whatever is not uploaded
+    # (failed, or sent as PDF or text on an earlier turn) takes the paths below.
+    other_files, other_markers = __files__, previous_marker_metadata
+    if use_files_api and FILES_AVAILABLE and (
+        __files__ or any(e.split(":", 2)[1:2] == ["upload"] for e in previous_marker_metadata)
+    ):
+        upload_blocks, new_marker_metadata, uploaded = await pipe._process_files_api_data(
+            __files__, __event_emitter__, processed_messages, previous_marker_metadata, raw_messages,
+            user=__user__, container_since=container_since,
+        )
+        if uploaded:
+            has_files_api_uploads = True
+            pipe._insert_file_blocks(processed_messages, upload_blocks)
+            pipe._remove_specific_sources_from_rag_message(processed_messages, list(uploaded.values()))
+            other_files = [f for f in __files__ or [] if f.get("id") not in uploaded]
+            other_markers = [
+                e for e in previous_marker_metadata
+                if unquote(e.split(":", 2)[-1]).partition(":")[0] not in uploaded
+            ]
+
     # Native-PDF anchors persisted on earlier turns. OpenWebUI drops full-context
     # files from __files__ on follow-up turns (it only sends a file in __files__
     # the turn it was attached). Without restoring the document block from these
@@ -1198,33 +1309,12 @@ async def create_request_payload(
     # which both hides the PDF from the model and forces a full cache rebuild.
     has_prior_pdf_markers = any(
         len(e.split(":", 2)) >= 3 and e.split(":", 2)[1] == "pdf"
-        for e in (previous_marker_metadata or [])
+        for e in (other_markers or [])
     )
 
-    if __files__ and use_files_api and FILES_AVAILABLE:
-        # Files API overrules native PDF upload — all files go as container_upload
-        blocks_by_user_msg, uploaded_filenames = await pipe._process_files_api_data(
-            __files__, __event_emitter__, processed_messages
-        )
-        if blocks_by_user_msg:
-            has_files_api_uploads = True
-            # Insert container_upload blocks at the correct user messages
-            user_msg_num = 0
-            for i, msg in enumerate(processed_messages):
-                if msg["role"] == "user" and user_msg_num in blocks_by_user_msg:
-                    # Ensure content is a list
-                    if isinstance(msg["content"], str):
-                        msg["content"] = [{"type": "text", "text": msg["content"]}]
-                    msg["content"] = blocks_by_user_msg[user_msg_num] + msg["content"]
-                if msg["role"] == "user":
-                    user_msg_num += 1
+    native_pdf_ids: set = set()
 
-            # Remove RAG sources for uploaded files
-            if uploaded_filenames:
-                logger.debug(f"📋 RAG: Removing {len(uploaded_filenames)} file source(s) from RAG")
-                pipe._remove_specific_sources_from_rag_message(processed_messages, uploaded_filenames)
-
-    elif __user__["valves"].USE_PDF_NATIVE_UPLOAD and (__files__ or has_prior_pdf_markers):
+    if __user__["valves"].USE_PDF_NATIVE_UPLOAD and (other_files or has_prior_pdf_markers):
         # Native PDF upload (base64 document blocks) — only PDFs.
         # Each PDF is anchored to the user-message it was first attached
         # to (tracked via metadata markers); never to msg[0]. This keeps
@@ -1232,35 +1322,18 @@ async def create_request_payload(
         # This branch also runs on follow-up turns with an empty __files__
         # as long as a prior PDF marker exists, so the document block is
         # restored at its original anchor instead of disappearing.
-        native_pdf_filenames = list(dict.fromkeys(
-            file.get("name")
-            for file in (__files__ or [])
-            if (
-                file.get("type") == "file"
-                and file.get("context") == "full"
-                and file.get("name", "").lower().endswith(".pdf")
-            )
-            and file.get("name")
-        ))
-        pdf_blocks_by_user_msg, new_marker_metadata = (
+        native_pdfs = pipe._native_pdf_ids(other_files, other_markers)
+        native_pdf_ids = set(native_pdfs)
+        native_pdf_filenames = list(dict.fromkeys(n for n in native_pdfs.values() if n))
+        pdf_blocks_by_user_msg, pdf_markers = (
             await pipe._get_full_context_pdfs(
-                __files__, previous_marker_metadata, processed_messages, raw_messages
+                other_files, other_markers, processed_messages, raw_messages,
+                native_pdf_ids=native_pdf_ids, user=__user__,
             )
         )
+        new_marker_metadata.extend(pdf_markers)
         if pdf_blocks_by_user_msg:
-            user_msg_num = 0
-            for msg in processed_messages:
-                if msg["role"] == "user":
-                    if user_msg_num in pdf_blocks_by_user_msg:
-                        if isinstance(msg["content"], str):
-                            msg["content"] = [
-                                {"type": "text", "text": msg["content"]}
-                            ]
-                        msg["content"] = (
-                            pdf_blocks_by_user_msg[user_msg_num]
-                            + msg["content"]
-                        )
-                    user_msg_num += 1
+            pipe._insert_file_blocks(processed_messages, pdf_blocks_by_user_msg)
 
         # Remove RAG sources for native-PDF files on every turn, even
         # when the PDF block itself was restored from prior metadata.
@@ -1282,40 +1355,30 @@ async def create_request_payload(
     # breakpoint lands in front of them: the whole file is re-sent uncached on
     # every turn. Anchor them like PDFs instead and cut them out of the
     # template, so the existing breakpoint covers them.
-    if not has_files_api_uploads:
-        (
-            full_ctx_blocks_by_user_msg,
-            full_ctx_markers,
-            full_ctx_filenames,
-        ) = await pipe._get_full_context_texts(
-            __files__,
-            previous_marker_metadata,
-            processed_messages,
-            raw_messages,
-            exclude_pdfs=bool(__user__["valves"].USE_PDF_NATIVE_UPLOAD),
+    (
+        full_ctx_blocks_by_user_msg,
+        full_ctx_markers,
+        full_ctx_filenames,
+    ) = await pipe._get_full_context_texts(
+        other_files,
+        other_markers,
+        processed_messages,
+        raw_messages,
+        exclude_pdfs=False,
+        full_text_ids=await pipe._full_text_file_ids(other_files, __metadata__, __user__),
+        native_pdf_ids=native_pdf_ids,
+        user=__user__,
+    )
+    if full_ctx_blocks_by_user_msg:
+        pipe._insert_file_blocks(processed_messages, full_ctx_blocks_by_user_msg)
+        new_marker_metadata.extend(full_ctx_markers)
+    if full_ctx_filenames:
+        logger.debug(
+            f"📋 RAG: Removing {len(full_ctx_filenames)} full-context source(s) from RAG"
         )
-        if full_ctx_blocks_by_user_msg:
-            user_msg_num = 0
-            for msg in processed_messages:
-                if msg["role"] == "user":
-                    if user_msg_num in full_ctx_blocks_by_user_msg:
-                        if isinstance(msg["content"], str):
-                            msg["content"] = [
-                                {"type": "text", "text": msg["content"]}
-                            ]
-                        msg["content"] = (
-                            full_ctx_blocks_by_user_msg[user_msg_num]
-                            + msg["content"]
-                        )
-                    user_msg_num += 1
-            new_marker_metadata.extend(full_ctx_markers)
-        if full_ctx_filenames:
-            logger.debug(
-                f"📋 RAG: Removing {len(full_ctx_filenames)} full-context source(s) from RAG"
-            )
-            pipe._remove_specific_sources_from_rag_message(
-                processed_messages, full_ctx_filenames
-            )
+        pipe._remove_specific_sources_from_rag_message(
+            processed_messages, full_ctx_filenames
+        )
 
     ## Tools Handling
     # Correct Order for Caching: Tools, System, Messages
@@ -1402,9 +1465,7 @@ async def create_request_payload(
         )
 
     # Create Headers - check UserValves API key first
-    user_valves = __user__.get("valves") if __user__ else None
-    user_api_key = getattr(user_valves, "ANTHROPIC_API_KEY", "") if user_valves else ""
-    api_key = user_api_key.strip() if user_api_key and user_api_key.strip() else pipe.valves.ANTHROPIC_API_KEY
+    api_key = pipe._effective_api_key(__user__)
 
     headers = {
         "x-api-key": api_key,
@@ -1508,8 +1569,13 @@ async def create_request_payload(
     if payload.get("speed") == "fast" and model_info.get("fast_mode_beta"):
         beta_headers.append("fast-mode-2026-02-01")
 
-    if (payload.get("thinking") or {}).get("display") == "updates":
+    _thinking = payload.get("thinking") or {}
+    if _thinking.get("display") == "updates":
         beta_headers.append("thinking-display-updates-2026-08-18")
+    elif _thinking.get("display") == "titles":
+        beta_headers.append("thinking-display-titles-2026-12-01")
+    if "block_binding" in _thinking:
+        beta_headers.append("thinking-binding-controls-2026-08-01")
 
     # Server-side fallback on safety refusals. Claude API only — not supported on
     # Bedrock / Vertex / Foundry or the Batches API, so it stays off whenever the
@@ -1521,6 +1587,13 @@ async def create_request_payload(
         and model_info.get("supports_refusal_fallback", True)
     ):
         beta_headers.append("server-side-fallback-2026-07-01")
+        if fallback_mode != "default" and fallback_mode not in PERMITTED_REFUSAL_FALLBACKS.get(
+            pipe._normalize_model_name(actual_model_name), ()
+        ):
+            logger.info(
+                f"Refusal fallback '{fallback_mode}' is not permitted for {actual_model_name}, using 'default'"
+            )
+            fallback_mode = "default"
         # `fallbacks` is not a named SDK parameter yet, so pass it through
         # extra_body (same route as `diagnostics`) instead of as a kwarg the
         # installed SDK version may reject.
@@ -1585,15 +1658,21 @@ async def create_request_payload(
     ## Tool Choice Handling
     if __metadata__.get("web_search_enforced"):
         # Check if web_search is actually in the tools list
-        has_web_search = any(t.get("name") == "web_search" for t in tools_list)
-        if has_web_search:
-            if "thinking" not in payload and not model_info.get("supports_forced_tool_choice", True):
+        web_search_tool = next((t for t in tools_list if t.get("name") == "web_search"), None)
+        # "Thinking off" is a missing field or an explicit "disabled".
+        thinking_off = payload.get("thinking", {}).get("type", "disabled") == "disabled"
+        if web_search_tool:
+            if thinking_off and not model_info.get("supports_forced_tool_choice", True):
                 payload["tool_choice"] = {"type": "auto"}
                 logger.info(
                     f"{actual_model_name} rejects forced tool_choice - web_search added but not enforced (tool_choice=auto)"
                 )
-            elif "thinking" not in payload:
+            elif thinking_off:
                 # No thinking active - enforce web_search
+                if web_search_tool["type"] == "web_search_20260209":
+                    # Callable from code only by default; the API rejects a
+                    # tool_choice for a tool without the "direct" caller.
+                    web_search_tool["allowed_callers"] = ["direct", "code_execution_20260120"]
                 payload["tool_choice"] = {"type": "tool", "name": "web_search"}
                 logger.debug("Enforcing web_search via tool_choice")
             else:
@@ -1729,7 +1808,8 @@ async def create_request_payload(
     # "run X in the terminal", the model used the sandbox (bash_code_execution),
     # which cannot see the user's machine. Static text, only in that combination.
     _tool_names = {_t.get("name") for _t in tools_list if isinstance(_t, dict)}
-    if (__metadata__ or {}).get("terminal_id") and "code_execution" in _tool_names:
+    _md = __metadata__ or {}
+    if (_md.get("machine_id") or _md.get("terminal_id")) and "code_execution" in _tool_names:
         _terminal_hint = {
             "type": "text",
             "text": (
@@ -2054,8 +2134,8 @@ class StatusEmitter:
     async def waiting(self) -> None:
         await self.emit("Waiting for response...", hidden=False, force=True)
 
-    async def thinking(self) -> None:
-        await self.emit("💭 Thinking...")
+    async def thinking(self, title: str = "") -> None:
+        await self.emit(f"💭 {title}" if title else "💭 Thinking...")
 
     async def responding(self) -> None:
         await self.emit("Responding...")
@@ -2179,6 +2259,10 @@ async def handle_thinking_delta(delta: Any, ctx: Any) -> None:
         formatted = ctx.pipe._format_thinking_block(thinking.message, duration=None)
         await ctx.update_content_block(thinking.last_block, formatted, progress=True)
         thinking.last_block = formatted
+        # THINKING_DISPLAY "titles": each non-empty delta is one finished title.
+        title = thinking_text.strip()
+        if title and getattr((ctx.user or {}).get("valves"), "THINKING_DISPLAY", None) == "titles":
+            await ctx.status.thinking(title)
 
 
 def handle_signature_delta(delta: Any, ctx: Any) -> None:
@@ -2235,27 +2319,117 @@ async def handle_compaction_block_stop(ctx: Any) -> None:
 # END GENERATED SECTION: anthropic_pipe.response.compaction_block
 
 # BEGIN GENERATED SECTION: anthropic_pipe.response.client_tool
-def _filter_tool_args(tool_entry: Any, args: dict) -> dict:
+# These wait for the user, a sub-agent or other tools and end by themselves, so
+# TOOL_CALL_TIMEOUT does not apply to them.
+OWUI_WAITING_TOOL_IDS = frozenset({"builtin:ask_user", "builtin:delegate_task", "builtin:run_program"})
+UPLOADED_FILE_PATH_RE = re.compile(r"/api/v1/files/.*|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", re.DOTALL)
+
+
+def _machine_wait_limit(name: str, args: Any, tool: Any) -> float:
+    tool_id = str((tool or {}).get("tool_id") or "")
+    if name not in ("run_command", "get_process_status") or not tool_id.startswith(("machine:", "terminal:")):
+        return 0
+    try:
+        wait = float(args["wait"])
+    except (KeyError, TypeError, ValueError):
+        wait = 300
+    return min(max(wait, 0), 300) + 15
+
+
+class MachineOffline(Exception):
+
+    pass  # the build strips docstrings
+
+
+async def _run_tool(tool: dict, args: dict, offline: dict) -> Any:
+    tool_id = tool.get("tool_id")
+    if tool_id in offline:
+        raise MachineOffline(offline[tool_id])
+    result = await tool["callable"](**args)
+    if tool.get("type") in ("terminal", "external") and isinstance(result, tuple) and len(result) == 2:
+        body, headers = result
+        if headers is None and isinstance(body, dict) and body.get("code") == "tether_unavailable":
+            offline[tool_id] = (
+                f"The computer is offline ({body.get('error')}). "
+                "Do not call its tools again in this reply; answer without them."
+            )
+            raise MachineOffline(offline[tool_id])
+    return result
+
+
+def _guard_tools(tools: dict, offline: dict) -> dict:
+    return {
+        name: {**tool, "callable": lambda _tool=tool, **args: _run_tool(_tool, args, offline)}
+        for name, tool in tools.items()
+        if isinstance(tool, dict) and tool.get("callable")
+    }
+
+
+def _prepare_tool_call(name: str, tool: dict, args: Any) -> tuple[dict, dict, str | None]:
+    args = args if isinstance(args, dict) else {}
+    if (
+        name == "display_file"
+        and tool.get("type") == "terminal"
+        and UPLOADED_FILE_PATH_RE.fullmatch(str(args.get("path", "")))
+    ):
+        # An uploaded file is not on the machine; OpenWebUI attaches its own display_file for those.
+        if not tool.get("file_tool"):
+            return tool, args, "Error: Uploaded file display is not available."
+        tool = tool["file_tool"]
+    args, error = _filter_tool_args(tool, args)
+    return tool, args, error
+
+
+def _unwrap_params(tool_entry: Any, args: Any) -> Any:
+    entry = tool_entry if isinstance(tool_entry, dict) else {}
+    # __labels__ / __approval__ may sit next to the wrapper.
+    if not isinstance(args, dict) or [k for k in args if not k.startswith("__")] != ["params"]:
+        return args
+    properties = ((entry.get("spec") or {}).get("parameters") or {}).get("properties")
+    if not isinstance(properties, dict):
+        return args
+    if "params" in properties and entry.get("tool_id") != f"builtin:{OWUI_CALL_TOOL_NAME}":
+        return args
+    inner = args["params"]
+    if isinstance(inner, str):
+        try:
+            inner = json.loads(inner)
+        except ValueError:
+            return args
+    if not isinstance(inner, dict):
+        return args
+    return {**inner, **{k: v for k, v in args.items() if k != "params"}}
+
+
+def _filter_tool_args(tool_entry: Any, args: dict) -> tuple[dict, str | None]:
     if not isinstance(args, dict) or not args:
-        return args if isinstance(args, dict) else {}
+        return args if isinstance(args, dict) else {}, None
+    if isinstance(tool_entry, dict) and tool_entry.get("type") == "mcp":
+        return args, None
     spec = (tool_entry or {}).get("spec") if isinstance(tool_entry, dict) else None
     if not isinstance(spec, dict):
-        return args
+        return args, None
     params = spec.get("parameters")
     if not isinstance(params, dict) or not isinstance(params.get("properties"), dict):
         # No usable schema — passing the args through unchanged is the safer
         # guess than dropping everything.
-        return args
+        return args, None
     allowed = params["properties"].keys()
     kept = {k: v for k, v in args.items() if k in allowed}
     dropped = [k for k in args if k not in allowed]
+    unknown = [k for k in dropped if not k.startswith("__")]
+    if unknown and tool_entry.get("type") == "builtin":
+        return kept, (
+            f"Error: {spec.get('name', '?')} does not take {', '.join(unknown)}. "
+            f"Its arguments are: {', '.join(allowed) or 'none'}."
+        )
     if dropped:
         logger.warning(
             "Tool '%s': dropped undeclared argument(s) %s not in its schema",
             spec.get("name", "?"),
             dropped,
         )
-    return kept
+    return kept, None
 
 
 def _call_tool_error(message: str, offered: set | None) -> str:
@@ -2275,7 +2449,12 @@ def _resolve_owui_call_tool(
     try:
         if not isinstance(tool_input, dict) or set(tool_input) != {"tool_name", "params"}:
             raise ValueError("call_tool requires tool_name and params.")
-        name = tool_input["tool_name"]
+        name, params = tool_input["tool_name"], tool_input["params"]
+        if name == OWUI_CALL_TOOL_NAME:
+            # Some models wrap a call in a second call_tool; unwrap that one layer.
+            inner = json.loads(params) if isinstance(params, str) and params.strip() else params
+            if isinstance(inner, dict) and set(inner) == {"tool_name", "params"}:
+                name, params = inner["tool_name"], inner["params"]
         if not isinstance(name, str) or not name.strip():
             raise ValueError("tool_name must be a non-empty string.")
         if name in {OWUI_SEARCH_TOOL_NAME, OWUI_CALL_TOOL_NAME}:
@@ -2284,14 +2463,13 @@ def _resolve_owui_call_tool(
             raise ValueError(unavailable_tool_message(name, offered))
         if name not in tools:
             raise ValueError(f'Tool "{name}" is not available. Search for an available tool.')
-        params = tool_input["params"]
         if isinstance(params, str):
             params = json.loads(params) if params.strip() else {}
         if not isinstance(params, dict):
             raise ValueError("params must decode to a JSON object.")
     except (TypeError, ValueError) as error:
         return OWUI_CALL_TOOL_NAME, {}, _call_tool_error(f"Error: {error}", offered)
-    return name, params, None
+    return name, _unwrap_params(tools[name], params), None
 
 
 def _owui_call_tool_batch(tool_input: Any) -> list | None:
@@ -2310,17 +2488,23 @@ class OwuiToolBatch(list):
         )
 
 
-async def _run_owui_call_tool_batch(entries: list, tools: dict, offered: set | None = None) -> Any:
+async def _run_owui_call_tool_batch(
+    entries: list, tools: dict, offered: set | None = None, offline: dict | None = None
+) -> Any:
     if not entries:
         return _call_tool_error("Error: call_tool requires a non-empty calls array.", offered)
     if any(not isinstance(e, dict) or set(e) != {"tool_name", "params"} for e in entries):
         return _call_tool_error("Error: Each call requires tool_name and params.", offered)
     batch = OwuiToolBatch()
+    offline = {} if offline is None else offline
     for entry in entries:
         name, params, error = _resolve_owui_call_tool(entry, tools, offered)
         tool = tools.get(name) or {}
         params, labels, _approval = split_owui_call_metadata(params)
+        if not error and tool.get("callable"):
+            tool, params, error = _prepare_tool_call(name, tool, params)
         result = {"tool_name": name if not error else entry["tool_name"],
+                  "tool": tool,
                   "arguments": params if isinstance(params, dict) else {},
                   "labels": labels if tool.get("display_labels") else None,
                   "started_at": time.time()}
@@ -2328,10 +2512,7 @@ async def _run_owui_call_tool_batch(entries: list, tools: dict, offered: set | N
             result.update(status="failed", output=error or f'Error: Tool "{name}" cannot run here.')
         else:
             try:
-                output = await tool["callable"](**_filter_tool_args(tool, params))
-                if isinstance(output, tuple) and output:
-                    output = output[0]  # tool servers return (data, headers)
-                result.update(status="completed", output=output)
+                result.update(status="completed", output=await _run_tool(tool, params, offline))
             except Exception as e:  # one failed call must not drop the others' results
                 result.update(status="failed", output=f"Error: {e}")
         result["ended_at"] = time.time()
@@ -2424,6 +2605,9 @@ async def handle_tool_use_block_stop(ctx: Any) -> None:
     builtin_tools = ctx.builtin_tools
     api_tool_names = ctx.api_tool_names
     offered = getattr(ctx, "offered_tool_names", None) or set()
+    offline = getattr(ctx, "offline_machines", None)
+    if offline is None:
+        offline = {}
     running_tool_tasks = tool_use.running_tasks
     emit_delta = ctx.emit_delta
     emit_event = ctx.event_emitter
@@ -2457,6 +2641,9 @@ async def handle_tool_use_block_stop(ctx: Any) -> None:
         call_tool_error = None
         call_tool_batch = None
         if tools and (tools.get(tool_name) or {}).get("tool_id") == f"builtin:{OWUI_CALL_TOOL_NAME}":
+            unwrapped = _unwrap_params(tools[tool_name], tool_input)
+            if unwrapped is not tool_input:
+                tool_input = tool_call_data["shown_input"] = unwrapped
             call_tool_batch = _owui_call_tool_batch(tool_input)
             if call_tool_batch is not None and len(call_tool_batch) == 1:
                 tool_input, call_tool_batch = call_tool_batch[0], None
@@ -2472,6 +2659,16 @@ async def handle_tool_use_block_stop(ctx: Any) -> None:
                     ctx.items.dispatched(tool_call_data.get("id"), tool_name, tool_input)
 
         tool = tools.get(tool_name) if tools else None
+        if not (tool and tool.get("callable")):
+            tool = builtin_tools.get(tool_name) or tool
+
+        # The approval prompt shows the unwrapped arguments; tool_call_data["input"]
+        # stays as the model sent it, because the replay is built from it.
+        wrapped = False
+        if tool and tool.get("callable") and tool_call_data.get("name") == tool_name:
+            unwrapped = _unwrap_params(tool, tool_input)
+            wrapped = unwrapped is not tool_input
+            tool_input = unwrapped
 
         # OpenWebUI 0.13 adds `__labels__` (Tool Call Labels) and `__approval__`
         # (Auto tool permissions) to tool schemas and marks the tools it did
@@ -2480,16 +2677,29 @@ async def handle_tool_use_block_stop(ctx: Any) -> None:
         if isinstance(tool, dict) and (tool.get("display_labels") or tool.get("approval_review")):
             tool_input, labels, approval_required = split_owui_call_metadata(tool_input)
             if tool_call_data.get("name") == tool_name:
-                tool_call_data["input"] = tool_input
+                tool_call_data["input"] = split_owui_call_metadata(tool_call_data.get("input"))[0]
             if tool.get("approval_review"):
                 tool_call_data["approval_required"] = approval_required is not False
             if labels and tool.get("display_labels") and getattr(ctx, "items", None) is not None:
                 ctx.items.call_labels(tool_call_data.get("id"), labels, tool_input)
 
+        if wrapped:
+            tool_call_data["shown_input"] = tool_input
+
         if call_tool_batch is not None:
+            # The calls run one after another under one limit.
+            batch_calls = [_resolve_owui_call_tool(entry, tools, offered)[:2] for entry in call_tool_batch]
+            machine_wait = sum(_machine_wait_limit(name, args, tools.get(name)) for name, args in batch_calls)
+            batch_timeout = None
+            if any((tools.get(name) or {}).get("tool_id") in OWUI_WAITING_TOOL_IDS for name, _args in batch_calls):
+                batch_timeout = float("inf")
+            elif machine_wait:
+                batch_timeout = pipe.valves.TOOL_CALL_TIMEOUT + machine_wait
             task = asyncio.create_task(
                 pipe._await_tool_task_result(
-                    tool_call_data, _run_owui_call_tool_batch(call_tool_batch, tools, offered)
+                    tool_call_data,
+                    _run_owui_call_tool_batch(call_tool_batch, tools, offered, offline),
+                    timeout_s=batch_timeout,
                 )
             )
             running_tool_tasks.append(task)
@@ -2515,10 +2725,11 @@ async def handle_tool_use_block_stop(ctx: Any) -> None:
             and "run_command" in tools
         ):
             args = tool_input if isinstance(tool_input, dict) else {}
+            tool_call_data["resolved"] = (tool_name, args, {"type": "terminal"})
             task = asyncio.create_task(
                 pipe._await_tool_task_result(
                     tool_call_data,
-                    pipe._dispatch_bash_tool(args, tools, emit_event),
+                    pipe._dispatch_bash_tool(args, _guard_tools(tools, offline), emit_event),
                     timeout_s=pipe.valves.BASH_TOOL_TIMEOUT + 15,
                 )
             )
@@ -2532,10 +2743,11 @@ async def handle_tool_use_block_stop(ctx: Any) -> None:
             and "replace_file_content" in tools
         ):
             args = tool_input if isinstance(tool_input, dict) else {}
+            tool_call_data["resolved"] = (tool_name, args, {"type": "terminal"})
             task = asyncio.create_task(
                 pipe._await_tool_task_result(
                     tool_call_data,
-                    pipe._dispatch_text_editor_tool(args, tools, emit_event),
+                    pipe._dispatch_text_editor_tool(args, _guard_tools(tools, offline), emit_event),
                     timeout_s=pipe.valves.BASH_TOOL_TIMEOUT + 15,
                 )
             )
@@ -2546,29 +2758,23 @@ async def handle_tool_use_block_stop(ctx: Any) -> None:
                 len(running_tool_tasks),
             )
         elif tool and tool.get("callable"):
-            args = _filter_tool_args(tool, tool_input if isinstance(tool_input, dict) else {})
+            tool, args, args_error = _prepare_tool_call(tool_name, tool, tool_input)
+            if args_error:
+
+                async def args_error_result(message=args_error):
+                    return message
+
+                awaitable = args_error_result()
+            else:
+                # What really runs, for the timeout, the approval and the result processing.
+                tool_call_data["resolved"] = (tool_name, args, tool)
+                awaitable = _run_tool(tool, args, offline)
             task = asyncio.create_task(
-                pipe._await_tool_task_result(tool_call_data, tool["callable"](**args))
+                pipe._await_tool_task_result(tool_call_data, awaitable, ask=not args_error)
             )
             running_tool_tasks.append(task)
             logger.debug(
-                "🚀 Started immediate execution for user tool '%s' (task #%d)",
-                tool_name,
-                len(running_tool_tasks),
-            )
-        elif tool_name in builtin_tools and builtin_tools[tool_name].get("callable"):
-            args = _filter_tool_args(
-                builtin_tools[tool_name], tool_input if isinstance(tool_input, dict) else {}
-            )
-            task = asyncio.create_task(
-                pipe._await_tool_task_result(
-                    tool_call_data,
-                    builtin_tools[tool_name]["callable"](**args),
-                )
-            )
-            running_tool_tasks.append(task)
-            logger.debug(
-                "🚀 Started immediate execution for builtin tool '%s' (task #%d)",
+                "🚀 Started immediate execution for tool '%s' (task #%d)",
                 tool_name,
                 len(running_tool_tasks),
             )
@@ -3396,7 +3602,9 @@ class ModelPricing:
         "claude-mythos-5-1": {"input": 10.0, "output": 50.0, "cache_read": 0.25},
         "claude-fable-5": {"input": 10.0, "output": 50.0},
         "claude-mythos-5": {"input": 10.0, "output": 50.0},
-        # Cache reads on Opus/Sonnet 5.5 are 0.05x instead of 0.1x.
+        # Cache reads on Opus/Sonnet 5.6 and 5.5 are 0.05x instead of 0.1x.
+        "claude-opus-5-6": {"input": 4.0, "output": 20.0, "cache_read": 0.20},
+        "claude-sonnet-5-6": {"input": 2.0, "output": 10.0, "cache_read": 0.10},
         "claude-opus-5-5": {
             "input": 4.0,
             "output": 20.0,
@@ -3652,6 +3860,29 @@ def _clone(value: Any) -> Any:
     return json.loads(json.dumps(value, ensure_ascii=False, default=str))
 
 
+def without_file_refs(value: Any) -> Any:
+    if isinstance(value, list):
+        return [without_file_refs(v) for v in value if not _is_file_ref(v)]
+    if isinstance(value, dict):
+        return {k: None if _is_file_ref(v) else without_file_refs(v) for k, v in value.items()}
+    return value
+
+
+def _is_file_ref(value: Any) -> bool:
+    if not isinstance(value, dict):
+        return False
+    source = value.get("source")
+    return value.get("type") == "container_upload" or (isinstance(source, dict) and source.get("type") == "file")
+
+
+def _is_result_block(block: Any) -> bool:
+    return isinstance(block, dict) and str(block.get("type") or "").endswith("tool_result")
+
+
+def _is_call_block(block: Any) -> bool:
+    return isinstance(block, dict) and (block.get("type") in (*CALL_BLOCKS, "compaction") or _is_result_block(block))
+
+
 def result_summary(block: dict) -> str:
     btype = block.get("type", "")
     content = block.get("content")
@@ -3666,7 +3897,9 @@ def result_summary(block: dict) -> str:
         return f"{title or 'Fetched'}: {content.get('url', '')}"
     if isinstance(content, dict) and ("stdout" in content or "stderr" in content):
         text = "\n".join(p for p in (content.get("stdout"), content.get("stderr")) if p)
-        return (text or f"(no output, exit code {content.get('return_code')})")[:SUMMARY_LIMIT]
+        # A script that searched the web itself: the API returns its output encrypted.
+        empty = "output encrypted by Anthropic" if content.get("encrypted_stdout") else "no output"
+        return (text or f"({empty}, exit code {content.get('return_code')})")[:SUMMARY_LIMIT]
     if btype == "tool_search_tool_result" and isinstance(content, dict):
         names = [r.get("tool_name", "") for r in content.get("tool_references") or [] if isinstance(r, dict)]
         return ", ".join(names) or "No tools found"
@@ -3726,7 +3959,8 @@ class ItemStream:
         self._client_called = False
         self._response = 0
         self._client_responses: set = set()
-        self._attempt: tuple = (0, {}, {})
+        self._last_finished: Optional[str] = None
+        self._attempt: tuple = (0, {}, {}, None)
         self.usage: dict = {}
 
     # -- events ------------------------------------------------------------
@@ -3734,6 +3968,20 @@ class ItemStream:
         self.queue.put_nowait(_clone(event))
 
     def _add(self, item: dict) -> int:
+        if item["type"] != "function_call_output" and self._after_output(len(self.items)):
+            for call in self._calls.values():
+                if "output_idx" not in call:
+                    call["output_idx"] = self._append(self._open_output(call))
+        return self._append(item)
+
+    def _after_output(self, idx: int) -> bool:
+        return idx > 0 and self.items[idx - 1].get("type") == "function_call_output"
+
+    def _open_output(self, call: dict) -> dict:
+        return {"id": _new_id("fco"), "type": "function_call_output", "call_id": self.items[call["idx"]]["call_id"],
+                "status": "in_progress", "output": [{"type": "input_text", "text": ""}]}
+
+    def _append(self, item: dict) -> int:
         idx = len(self.items)
         self.items.append(item)
         self._emit({"type": "response.output_item.added", "output_index": idx, "item": item})
@@ -3766,11 +4014,13 @@ class ItemStream:
         self._attempt = (
             len(self.items),
             {cid: dict(call) for cid, call in self._calls.items()},
-            {call["idx"]: _clone(self.items[call["idx"]]) for call in self._calls.values()},
+            {idx: _clone(self.items[idx]) for call in self._calls.values()
+             for idx in (call["idx"], call.get("output_idx")) if idx is not None},
+            self._last_finished,
         )
 
     def rollback(self) -> None:
-        mark, calls, before = self._attempt
+        mark, calls, before, self._last_finished = self._attempt
         for idx in range(mark, len(self.items)):
             self.items[idx] = {"id": self.items[idx].get("id") or _new_id("msg"), "type": "message",
                                "role": "assistant", "status": "completed", "content": []}
@@ -3778,6 +4028,13 @@ class ItemStream:
         for idx, item in before.items():
             if self.items[idx] != item:
                 self.items[idx] = item
+                self._done(idx)
+        # The emptied items end the output group too: use them for the open calls.
+        if self._after_output(mark):
+            waiting = [call for call in calls.values() if "output_idx" not in call]
+            for idx, call in zip(range(mark, len(self.items)), waiting):
+                self.items[idx] = self._open_output(call)
+                call["output_idx"] = idx
                 self._done(idx)
         self._calls = calls
         self._message = None
@@ -3985,15 +4242,25 @@ class ItemStream:
         # the API rejects a server_tool_use without one.
         if call.get("after_client"):
             payload["after_client"] = True
+        if "output_idx" in call:
+            if result is not None and not call["client"] and self._last_finished:
+                payload["after"] = self._last_finished
+        elif result is not None:
+            self._last_finished = call_id
         item["status"] = status
         if "started_at" in item:
             item["ended_at"] = time.time()
             item["duration"] = round(item["ended_at"] - item["started_at"], 3)
         item["provider_function"] = {"name": call.get("api_name", item["name"]), "arguments": {ANTHROPIC_KEY: payload}}
         self._done(call["idx"])
-        out = self._add({"id": _new_id("fco"), "type": "function_call_output", "call_id": call_id,
-                         "status": "completed", "output": [{"type": "input_text", "text": text}],
-                         **({"files": files} if files else {}), **({"embeds": embeds} if embeds else {})})
+        output = {"id": _new_id("fco"), "type": "function_call_output", "call_id": call_id,
+                  "status": "completed", "output": [{"type": "input_text", "text": text}],
+                  **({"files": files} if files else {}), **({"embeds": embeds} if embeds else {})}
+        out = call.get("output_idx")
+        if out is None:
+            out = self._add(output)
+        else:
+            self.items[out] = {**output, "id": self.items[out]["id"]}
         self._done(out)
 
     def _inline(self, block: dict) -> None:
@@ -4121,6 +4388,23 @@ def group_item_runs(messages: list[dict]) -> list[dict]:
     return grouped
 
 
+def open_calls_last(content: list[dict]) -> list[dict]:
+    finished = {b.get("tool_use_id") for b in content}
+    hosts = {(b.get("caller") or {}).get("tool_id") for b in content if b.get("type") == "tool_use"} - finished - {None}
+    if not hosts:
+        return content
+    # Server calls the code made itself stay behind the call that runs it.
+    nested = {b["id"] for b in content if b.get("id") and (b.get("caller") or {}).get("tool_id") in hosts}
+
+    def rank(block: dict) -> int:
+        if block.get("type") == "tool_use":
+            return 2
+        is_open = block.get("type") == "server_tool_use" and block.get("id") not in finished
+        return int(is_open or block.get("id", block.get("tool_use_id")) in nested)
+
+    return sorted(content, key=rank)
+
+
 def rebuild_run(messages: list[dict]) -> list[dict]:
     out: list[dict] = []
     current: Optional[list] = None
@@ -4129,11 +4413,13 @@ def rebuild_run(messages: list[dict]) -> list[dict]:
     payloads: dict[str, Optional[dict]] = {}
     dropped: set[str] = set()
     kept: set = set()
+    unanswered = {m["tool_call_id"] for m in messages if m.get("role") == "tool" and m.get("tool_call_id")}
+    late: dict[str, list] = {}  # results that arrived after another call's (ItemStream._open_output)
 
     def close() -> None:
         nonlocal current, results
         if current:
-            out.append({"role": "assistant", "content": current})
+            out.append({"role": "assistant", "content": open_calls_last(current)})
         if results:
             out.append({"role": "user", "content": results})
         current, results = None, []
@@ -4147,7 +4433,8 @@ def rebuild_run(messages: list[dict]) -> list[dict]:
                 current, carry = list(carry), []
             for detail in msg.get("reasoning_details") or []:
                 if isinstance(detail, dict) and detail.get("format") == DETAIL_FORMAT and isinstance(detail.get("block"), dict):
-                    current.append(detail["block"])
+                    if detail["block"].get("type") in REASONING_BLOCKS:
+                        current.append(detail["block"])
             text = msg.get("content")
             if isinstance(text, str) and text.strip():
                 current.append({"type": "text", "text": text})
@@ -4157,13 +4444,21 @@ def rebuild_run(messages: list[dict]) -> list[dict]:
                 payload = args.get(ANTHROPIC_KEY) if isinstance(args, dict) else None
                 if isinstance(payload, dict):
                     use = payload.get("use")
+                    result = without_file_refs(payload.get("result"))
+                    if not _is_call_block(use) or (result and not _is_result_block(result)):
+                        use = None
+                    elif _is_result_block(use):
+                        use = without_file_refs(use)
                     host = (use.get("caller") or {}).get("tool_id") if isinstance(use, dict) else None
                     if not use or (host and host not in kept):
                         # A server call that never got its result is left out (the
                         # API rejects it unpaired), and so are the calls its code made.
                         dropped.add(call.get("id", ""))
                         continue
-                    payloads[call.get("id", "")] = payload
+                    if result and payload.get("after") in unanswered:
+                        late.setdefault(payload["after"], []).append(result)
+                        result = None
+                    payloads[call.get("id", "")] = {**payload, "use": use, "result": result}
                     kept.add(use.get("id"))
                     current.append(use)
                 else:
@@ -4172,6 +4467,7 @@ def rebuild_run(messages: list[dict]) -> list[dict]:
                                     "input": args if isinstance(args, dict) else {}})
         elif role == "tool":
             call_id = msg.get("tool_call_id", "")
+            unanswered.discard(call_id)
             if call_id in dropped:
                 continue
             payload = payloads.get(call_id)
@@ -4186,6 +4482,9 @@ def rebuild_run(messages: list[dict]) -> list[dict]:
                     carry.append(payload["result"])
                 elif current is not None:
                     current.append(payload["result"])
+            # After a client call's result comes the next response, so the next assistant message.
+            client = payload is None or use.get("type") == "tool_use" or payload.get("after_client")
+            (carry if client or current is None else current).extend(late.pop(call_id, []))
     close()
     if carry:
         out.append({"role": "assistant", "content": carry})
@@ -4335,6 +4634,8 @@ class Pipe:
     # report max_tokens (custom/Azure endpoints, ENABLED_MODELS manual ids). The
     # live API value always wins for direct Anthropic. Keyed by base (suffix-stripped) id.
     MODEL_MAX_TOKENS_FALLBACK = {
+        "claude-opus-5-6": 128000,
+        "claude-sonnet-5-6": 128000,
         "claude-opus-5-5": 128000,
         "claude-sonnet-5-5": 128000,
         "claude-opus-5": 128000,
@@ -4344,7 +4645,6 @@ class Pipe:
         "claude-opus-4-5": 64000,
         "claude-sonnet-5": 128000,
         "claude-sonnet-4-6": 128000,
-        "claude-sonnet-4-5": 64000,
         "claude-fable-5": 128000,
         "claude-mythos-5": 128000,
         "claude-fable-5-1": 128000,
@@ -4364,6 +4664,8 @@ class Pipe:
     # max_input_tokens as reported by /v1/models (verified 2026-08-10); Haiku 4.5
     # and Opus 4.5 are the 200k exceptions and stay on the generic default.
     MODEL_CONTEXT_LENGTH_FALLBACK = {
+        "claude-opus-5-6": 1000000,
+        "claude-sonnet-5-6": 1000000,
         "claude-opus-5-5": 1000000,
         "claude-sonnet-5-5": 1000000,
         "claude-opus-5": 1000000,
@@ -4378,7 +4680,6 @@ class Pipe:
         "claude-opus-4-7": 1000000,
         "claude-opus-4-6": 1000000,
         "claude-sonnet-4-6": 1000000,
-        "claude-sonnet-4-5": 1000000,
         "claude-haiku-5-5": 1000000,
     }
 
@@ -4392,7 +4693,44 @@ class Pipe:
     # then sends explicit `budget_tokens` thinking to a model that wants
     # `thinking:{"type":"adaptive"}` -- which the API rejects. Pinning it per identity makes those endpoints
     # behave like the direct one.
+    #
+    # `prefix_check_enforced`: the model always answers a changed prefix in
+    # front of replayed thinking with a 400, on every account. The payload then
+    # carries block_binding drop_block from the start (request/payload.py).
+    #
+    # `thinking_always_on`: thinking cannot be disabled, and the thinking toggle
+    # maps "off" to effort low. `thinking_cannot_be_off` (Fable/Mythos 5 and
+    # 5.1) is the same API behaviour without that mapping: chats on them have
+    # always followed EFFORT, only background tasks (shared/tasks.py) use it.
     MODEL_CAPABILITY_OVERRIDES = {
+        # Opus 5.6 / Sonnet 5.6 (2026-12-21). No supports_fast_mode on Opus 5.6:
+        # speed "fast" exists on Google Cloud only, the Claude API returns a 400.
+        "claude-opus-5-6": {
+            "supports_dynamic_filtering": True,
+            "supports_compaction": True,
+            "supports_thinking": True,
+            "supports_adaptive_thinking": True,
+            "supports_effort": True,
+            "supports_effort_xhigh": True,
+            "supports_effort_max": True,
+            "supports_structured_outputs": True,
+            "thinking_always_on": True,
+            "supports_forced_tool_choice": False,
+            "prefix_check_enforced": True,
+        },
+        "claude-sonnet-5-6": {
+            "supports_dynamic_filtering": True,
+            "supports_compaction": True,
+            "supports_thinking": True,
+            "supports_adaptive_thinking": True,
+            "supports_effort": True,
+            "supports_effort_xhigh": True,
+            "supports_effort_max": True,
+            "supports_structured_outputs": True,
+            "thinking_always_on": True,
+            "supports_forced_tool_choice": False,
+            "prefix_check_enforced": True,
+        },
         # Fable 5.2 / Mythos 5.2 (2026-11-09): adaptive thinking always on,
         # no forced tool_choice, all five effort levels, fast mode GA (no beta
         # header). Mythos mirrors Fable (see the parity note below).
@@ -4408,6 +4746,7 @@ class Pipe:
             "supports_structured_outputs": True,
             "thinking_always_on": True,
             "supports_forced_tool_choice": False,
+            "prefix_check_enforced": True,
         },
         "claude-mythos-5-2": {
             "supports_dynamic_filtering": True,
@@ -4421,16 +4760,19 @@ class Pipe:
             "supports_structured_outputs": True,
             "thinking_always_on": True,
             "supports_forced_tool_choice": False,
+            "prefix_check_enforced": True,
         },
         # Fable 5.1 / Mythos 5.1 reject tool_choice "tool" and "any" with a 400
         # (auto/none unchanged). /v1/models does not report that, so it is
-        # pinned by identity; Mythos mirrors Fable (see the parity note below).
+        # pinned by identity; Mythos mirrors Fable (see the parity note below),
+        # except that only Mythos 5.1 always enforces the prefix check.
         "claude-fable-5-1": {
             "supports_dynamic_filtering": True,
             "supports_compaction": True,
             "supports_adaptive_thinking": True,
             "supports_structured_outputs": True,
             "supports_forced_tool_choice": False,
+            "thinking_cannot_be_off": True,
         },
         "claude-mythos-5-1": {
             "supports_dynamic_filtering": True,
@@ -4438,12 +4780,15 @@ class Pipe:
             "supports_adaptive_thinking": True,
             "supports_structured_outputs": True,
             "supports_forced_tool_choice": False,
+            "thinking_cannot_be_off": True,
+            "prefix_check_enforced": True,
         },
          "claude-fable-5": {
             "supports_dynamic_filtering": True,
             "supports_compaction": True,
             "supports_adaptive_thinking": True,
             "supports_structured_outputs": True,
+            "thinking_cannot_be_off": True,
         },
          # Deliberately identical to claude-fable-5, its sibling: no account we
          # can query is entitled to Mythos, so its capabilities cannot be read
@@ -4454,19 +4799,17 @@ class Pipe:
             "supports_compaction": True,
             "supports_adaptive_thinking": True,
             "supports_structured_outputs": True,
+            "thinking_cannot_be_off": True,
         },
         # No capability fixups of their own, but they still need the structured
         # outputs pin: task requests fire on a freshly loaded Pipe whose API
         # capability cache is still empty, and Haiku 4.5 is a selectable
-        # MEMORY_REVIEW_MODEL. All three report structured_outputs support and
+        # MEMORY_REVIEW_MODEL. Both report structured_outputs support and
         # no adaptive thinking (verified 2026-08-10).
         "claude-haiku-4-5": {
             "supports_structured_outputs": True,
         },
         "claude-opus-4-5": {
-            "supports_structured_outputs": True,
-        },
-        "claude-sonnet-4-5": {
             "supports_structured_outputs": True,
         },
         "claude-opus-5-5": {
@@ -4577,6 +4920,10 @@ class Pipe:
     # cache immediately -- otherwise pointing the pipe at a different endpoint
     # keeps serving the previous endpoint's models until the TTL expires.
     _api_capabilities_cache_sig: str = ""
+    # A failed load at the start of a request is not repeated with every message.
+    _capabilities_failed_ts: float = 0.0
+    CAPABILITIES_RETRY_SECONDS = 600
+    CAPABILITIES_TIMEOUT_SECONDS = 10
 
     TOOL_CALL_TIMEOUT = 120  # Default; overridden by valve TOOL_CALL_TIMEOUT
 
@@ -4603,6 +4950,20 @@ class Pipe:
             "Bypasses /v1/models auto-discovery — required for endpoints without it (Azure, some proxies). "
             "Empty = auto-discover from the API.",
         )
+        MODEL_FILTER: str = Field(
+            default="",
+            description="Comma-separated model ids that appear in the model list. Entries with `*`, `?` or `[` are "
+            "patterns (e.g. `claude-opus-*`); `!` hides matches (e.g. `!claude-*-4-*`). Only `!` entries = all "
+            "models except those. Applies to ENABLED_MODELS too. OpenWebUI no longer knows hidden models: an old chat "
+            "on one continues with another model without a notice. Empty = all.",
+        )
+        NEWEST_MODELS: bool = Field(
+            default=False,
+            description="Adds one entry per model family to the model list, e.g. 'Claude Opus (newest)', that always "
+            "runs the newest Opus / Sonnet / Haiku / Fable model, so icon, access and list position are set up once. "
+            "Behaviour and price can change whenever Anthropic releases a model. MODEL_FILTER `*-newest` shows only "
+            "these entries.",
+        )
         ANTHROPIC_WORKSPACE_ID: str = Field(
             default="",
             description="AWS 'Claude on AWS' workspace id. When set, sent as the 'anthropic-workspace-id' "
@@ -4612,7 +4973,7 @@ class Pipe:
             default="dry-run",
             description="One-time upgrade of chats written before pipe 0.11 to OpenWebUI output items. "
             "dry-run: count what would change, on: convert, off: skip. Each runs once; the report "
-            "(anthropic_pipe_legacy_migration_*.json in OpenWebUI's data dir) is the marker, delete it to "
+            "(`anthropic_pipe_legacy_migration_*.json` in OpenWebUI's data dir) is the marker, delete it to "
             "run again. A turn is converted when the model gets the same messages afterwards; turns that "
             "carried the cache-diagnostics block or adjacent text blocks miss the prompt cache once.",
         )
@@ -4640,7 +5001,8 @@ class Pipe:
                 "request, instead of returning the refusal. 'default' lets Anthropic pick the "
                 "recommended model per refusal category; picking a model pins that one. "
                 "Claude API only — ignored on Bedrock / Vertex / Foundry endpoints and "
-                "for Haiku 5.5, which has no server-side fallback."
+                "for Haiku 5.5, which has no server-side fallback. A pinned model that Anthropic "
+                "does not permit for the chat model counts as 'default'."
             ),
         )
         ENABLE_INTERLEAVED_THINKING: bool = Field(
@@ -4652,7 +5014,7 @@ class Pipe:
             description=(
                 "Anthropic web search replaces OpenWebUI's search_web / fetch_url. "
                 "A model whose Web Search builtin tool is switched off cannot search, even with this on. "
-                "The Web Search button forces a search for that message."
+                "The Web Search button forces a search for that message while thinking is off; with thinking on, or on models that reject a forced tool (e.g. Opus 5.6, Sonnet 5.6), Claude decides itself."
             ),
         )
         CODE_EXECUTION: bool = Field(
@@ -4706,9 +5068,11 @@ class Pipe:
             "claude-haiku-5-5",
             "claude-sonnet-5",
             "claude-sonnet-5-5",
+            "claude-sonnet-5-6",
             "claude-opus-4-8",
             "claude-opus-5",
             "claude-opus-5-5",
+            "claude-opus-5-6",
             "same as chat model",
         ] = Field(
             default="claude-haiku-5-5",
@@ -4748,7 +5112,7 @@ class Pipe:
             default=120,
             ge=5,
             le=900,
-            description="Max seconds to wait for an Open Terminal bash command to finish before returning the partial output. Open Terminal's run_command is async — the pipe polls get_process_status until completion or this timeout.",
+            description="Max seconds to wait for an Open Terminal bash command to finish before returning the partial output. Open Terminal's run_command is async — the pipe polls get_process_status until completion or this timeout. In a saved chat on OpenWebUI 0.14+ at most 300: a command still running then goes to the background, and OpenWebUI starts a new reply with its result.",
         )
         ENABLE_TEXT_EDITOR_TOOL: bool = Field(
             default=False,
@@ -4774,7 +5138,7 @@ class Pipe:
             default=30,
             ge=10,
             le=9999,
-            description="Timeout in seconds for individual tool call execution.",
+            description="Timeout in seconds for individual tool call execution. Does not apply to OpenWebUI's ask_user, delegate_task and run_program, which end by themselves. Open Terminal's run_command and get_process_status get at least their own wait (300 seconds if none is given) plus 15 seconds.",
         )
         ENABLE_CACHE_DIAGNOSTICS: bool = Field(
             default=False,
@@ -4796,7 +5160,7 @@ class Pipe:
             "million tokens, keyed by model id. Keys: input, output, cache_write_5m, cache_write_1h, "
             "cache_read, fast_input, fast_output; omitted cache rates derive from `input` at Anthropic's "
             "standard multipliers (1.25x / 2x / 0.1x). Prompt-length pricing (Haiku 5.5): "
-            "long_context_threshold plus long_input / long_output (long_cache_* optional), applied to every "
+            "long_context_threshold plus long_input / long_output (`long_cache_*` optional), applied to every "
             "API call whose prompt exceeds the threshold. Example: "
             '{"claude-sonnet-5": {"input": 3, "output": 15}, "my-proxy-model": {"input": 1, "output": 5}}. '
             "Anthropic does not publish prices through the API, so this is how to track price changes "
@@ -4819,15 +5183,15 @@ class Pipe:
             le=64000,
             # Slider on OpenWebUI >= 0.12.5; older versions show a number box.
             json_schema_extra={"input": {"type": "range", "step": 1024}},
-            description="Thinking budget tokens. Only used by models without adaptive thinking (Haiku 4.5, Sonnet 4.5, Opus 4.5); newer models follow EFFORT.",
+            description="Thinking budget tokens. Only used by models without adaptive thinking (Haiku 4.5, Opus 4.5); newer models follow EFFORT.",
         )
-        THINKING_DISPLAY: Literal["summarized", "omitted", "updates"] = Field(
+        THINKING_DISPLAY: Literal["summarized", "omitted", "updates", "titles"] = Field(
             default="omitted",
-            description="'summarized' returns summarized thinking, 'omitted' hides thinking in favor of faster time-to-first-text, 'updates' (beta) hides reasoning but shows the short progress updates Fable 5 / 5.1, Opus 5.5 and Sonnet 5.5 write before each tool call.",
+            description="'summarized' returns summarized thinking, 'omitted' hides thinking in favor of faster time-to-first-text, 'updates' (beta) hides reasoning but shows the short progress updates Fable 5 / 5.1, Opus 5.5 / 5.6 and Sonnet 5.5 / 5.6 write before each tool call, 'titles' (beta) shows a short title per thinking step in the status line while Claude thinks (not for HIPAA-enabled organizations). On Opus 5.6 and Sonnet 5.6 a summary only arrives once the thinking is over; 'titles' is the live view there.",
         )
         EFFORT: Literal["low", "medium", "high", "xhigh", "max"] = Field(
             default="high",
-            description="How much effort should be applied to answer the next requestEffort level for this user. Also controllable via OpenWebUI's reasoning_effort parameter.",
+            description="Effort level for this user's requests. Also controllable via OpenWebUI's reasoning_effort parameter. Models that always think (Opus 5.5 / 5.6, Sonnet 5.6, Fable 5.2) run at 'low' while thinking is off.",
         )
         USE_PDF_NATIVE_UPLOAD: bool = Field(
             default=True,
@@ -4935,7 +5299,7 @@ class Pipe:
             json_schema_extra={
                 "input": {
                     "type": "multiselect",
-                    "options": list(DEFAULT_TOOL_SEARCH_EXCLUDE_TOOLS),
+                    "options": ANTHROPIC_SERVER_TOOL_NAMES + OPENWEBUI_BUILTIN_TOOL_NAMES,
                 }
             },
             description="Excluded Tools are always loaded. Anthropic tools and OpenWebUI-native tools (builtin + Open Terminal) are excluded by default.",
@@ -4946,8 +5310,8 @@ class Pipe:
             description="Enable the Advisor tool. A faster executor model consults a stronger advisor model mid-generation for strategic guidance.",
         )
         ADVISOR_MODEL: Literal[
-            "claude-opus-4-6", "claude-opus-4-7", "claude-opus-4-8", "claude-opus-5", "claude-opus-5-5",
-            "claude-sonnet-4-6", "claude-sonnet-5", "claude-sonnet-5-5", "claude-haiku-5-5",
+            "claude-opus-4-6", "claude-opus-4-7", "claude-opus-4-8", "claude-opus-5", "claude-opus-5-5", "claude-opus-5-6",
+            "claude-sonnet-4-6", "claude-sonnet-5", "claude-sonnet-5-5", "claude-sonnet-5-6", "claude-haiku-5-5",
             "claude-fable-5", "claude-mythos-5", "claude-fable-5-1", "claude-mythos-5-1",
             "claude-fable-5-2", "claude-mythos-5-2",
         ] = Field(
@@ -4968,7 +5332,7 @@ class Pipe:
         # Files API and Skills Settings
         USE_FILES_API: bool = Field(
             default=False,
-            description="Upload files to Anthropic Files API for code execution access. Overrides native PDF upload. Required for Anthropic API Skills to access attached files; can also be forced by the Files API Toggle or Companion Filter metadata.",
+            description="Upload every attached file to Anthropic's Files API for code execution access. Claude then reads it there: its text is no longer sent. Overrides native PDF upload. Required for Anthropic API Skills to access attached files; can also be forced by the Files API Toggle or Companion Filter metadata.",
         )
         SKILLS: List[str] = Field(
             default=[],
@@ -4993,7 +5357,8 @@ class Pipe:
             ge=0,
             description="Backstop against runaway non-image client tool results: text tool output "
             "estimated over this many tokens (len//4) is truncated with a note. 0 disables the guard. "
-            "Image blocks (converted from data:image;base64 tool output) are exempt.",
+            "Image blocks (converted from data:image;base64 tool output) are exempt. "
+            "OpenWebUI 0.14 cuts tool results at 100,000 characters before this (TOOL_OUTPUT_MAX_CHARS).",
         )
 
     def __init__(self):
@@ -5661,7 +6026,7 @@ class Pipe:
             text = block.get("text", "")
             if (
                 "<context>" in text
-                or ("### Task:" in text and "<source" in text)
+                or "<source id=" in text
                 or MEMORY_CONTEXT_APPENDIX_HEADER in text
             ):
                 return i
@@ -5719,7 +6084,7 @@ class Pipe:
         self._place_cache_on_last_cacheable_block(messages[at - 1].get("content", []))
 
     def _convert_messages_to_claude_format(
-        self, raw_messages
+        self, raw_messages, rag_metadata: Optional[dict] = None
     ) -> tuple[list[dict], list[dict], list[str]]:
         """Convert a raw OpenWebUI message list into Claude system/processed messages plus extracted marker metadata."""
         processed_messages: list[Dict[str, Any]] = []
@@ -5856,7 +6221,7 @@ class Pipe:
                     # own, so the cache breakpoint can sit right before it. RAG
                     # first, then memories -- RAG arrives merged into the prose
                     # by OpenWebUI, memories are appended by us.
-                    self._split_rag_into_trailing_block(processed_messages[-1])
+                    self._split_rag_into_trailing_block(processed_messages[-1], rag_metadata)
 
                     if extracted_memories:
                         processed_messages[-1]["content"].append(
@@ -5899,6 +6264,66 @@ class Pipe:
             b for b in message["content"] if b.get("type") != "text" or b.get("text", "").strip()
         ]
         return extracted or []
+
+    @staticmethod
+    def _media_text(kind: str, transcript: str = "") -> str:
+        """What Claude gets instead of an audio or video part (OpenWebUI 0.14 Audio/Video Input)."""
+        media = "audio" if kind == "input_audio" else "video"
+        if transcript:
+            return f"[Transcript of the attached {media} file]\n{transcript}"
+        return (
+            f"[The user attached {media}, which Claude cannot read, and there is no transcript. Tell them to switch off "
+            f"'{media.capitalize()} Input' in this model's capabilities, so Open WebUI transcribes the file, "
+            "and to upload it again.]"
+        )
+
+    async def _replace_media_parts(
+        self, messages: List[dict], metadata: Optional[dict], user: Optional[dict], files: Any, status: Any
+    ) -> None:
+        """Replace audio and video parts with their stored transcript, or with a note that Claude cannot read them.
+
+        OpenWebUI 0.14 adds them for models with the Audio/Video Input capability
+        and then leaves the file out of the normal file context. The parts carry
+        no file id; metadata["media_file_ids"] lists the ids in the same order.
+        """
+        parts = [
+            (message, index, item["type"])
+            for message in messages
+            if isinstance(message.get("content"), list)
+            for index, item in enumerate(message["content"])
+            if isinstance(item, dict) and item.get("type") in ("input_audio", "video_url")
+        ]
+        if not parts:
+            return
+        ids = (metadata or {}).get("media_file_ids") or []
+        if len(ids) != len(parts) or not FILES_AVAILABLE:
+            ids = [None] * len(parts)  # one could not be loaded: which id belongs to which part is unknown
+        # Sent as text of its own already (request/files.py).
+        full_text_ids = await self._full_text_file_ids(files, metadata, user) if any(ids) else set()
+        last_user = next((m for m in reversed(messages) if m.get("role") == "user"), None)
+        unread = False
+        for (message, index, kind), file_id in zip(parts, ids):
+            if file_id in full_text_ids:
+                media = "audio" if kind == "input_audio" else "video"
+                text = f"[Attached {media} file: its transcript is in this conversation as a source.]"
+            else:
+                transcript = ""
+                try:
+                    file = await self._load_file(file_id, user) if file_id else None
+                    if file:
+                        transcript = str((file.data or {}).get("content") or "").strip()
+                except Exception as e:
+                    logger.warning(f"Transcript of file {file_id} not loaded: {e}")
+                text = self._media_text(kind, transcript)
+                unread = unread or (not transcript and message is last_user)
+            message["content"] = [
+                {"type": "text", "text": text} if i == index else item for i, item in enumerate(message["content"])
+            ]
+        if unread:
+            await status.notification(
+                "Claude cannot read audio or video. Switch off Audio Input and Video Input for this model, "
+                "so Open WebUI transcribes the file, and upload it again."
+            )
 
     def _convert_content_to_claude_format(
         self, content: Union[str, List[dict], None], role: str = "user"
@@ -6037,6 +6462,10 @@ class Pipe:
             elif item.get("type") == "tool_results":
                 converted_results = self._process_tool_results(item)
                 processed_content.extend(converted_results)
+
+            elif item.get("type") in ("input_audio", "video_url"):
+                # Normally replaced before (_replace_media_parts).
+                processed_content.append({"type": "text", "text": self._media_text(item["type"])})
 
             else:
                 logger.debug(
@@ -6206,7 +6635,7 @@ class Pipe:
         )
 
     @staticmethod
-    def _split_rag_into_trailing_block(msg: dict) -> bool:
+    def _split_rag_into_trailing_block(msg: dict, rag_metadata: Optional[dict] = None) -> bool:
         """Move OpenWebUI's RAG template out of the prose into its own trailing
         text block. Returns True when something was moved.
 
@@ -6235,11 +6664,42 @@ class Pipe:
         if not isinstance(content, list):
             return False
 
+        # Which text is the template comes from OpenWebUI itself, not from its
+        # wording (admins edit it; 0.13.5 dropped the "### Task:" heading):
+        # `sources` lists what was retrieved and `base_user_prompt` is the first
+        # text item before the rendered template was put in front of every text
+        # item. Whatever precedes that suffix is the template. The pattern is
+        # the fallback for requests without both fields.
+        # OpenWebUI 0.14 leaves its <attached_files> block out of base_user_prompt
+        # and, with images attached, sends it as a text item of its own. It comes
+        # back in front of the prompt every turn, so it is not template either.
+        md = rag_metadata or {}
+        base = md.get("base_user_prompt")
+        rag_prefix = None
+        if md.get("sources") and isinstance(base, str) and base:
+            first = next(
+                (b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"),
+                "",
+            )
+            prefix = first[: -len(base)] if first.endswith(base) else first
+            if prefix.endswith("\n</attached_files>\n\n") and "<attached_files>\n" in prefix:
+                prefix = prefix[: prefix.rindex("<attached_files>\n")]
+            if prefix != first and "<source" in prefix:
+                rag_prefix = prefix
+
         extracted: list[str] = []
         for block in content:
             if not isinstance(block, dict) or block.get("type") != "text":
                 continue
             text = block.get("text", "")
+            if rag_prefix is not None:
+                if not text.startswith(rag_prefix):
+                    continue
+                if rag_prefix.strip() not in extracted:
+                    extracted.append(rag_prefix.strip())
+                # Unstripped: the next turn replays exactly this text.
+                block["text"] = text[len(rag_prefix):]
+                continue
             match = PATTERN_RAG_MESSAGE.search(text)
             if not match:
                 continue
@@ -6258,7 +6718,8 @@ class Pipe:
         ]
         msg["content"].append({"type": "text", "text": "\n\n".join(extracted)})
         logger.debug(
-            f"📋 RAG: moved {len(extracted)} block(s) into a trailing content block"
+            f"📋 RAG: moved {len(extracted)} block(s) into a trailing content block "
+            f"(found via {'metadata' if rag_prefix is not None else 'template pattern'})"
         )
         return True
 
@@ -6890,6 +7351,13 @@ class Pipe:
         if mode == "off" or "." not in (model or "") or getattr(self, "_legacy_migration_mode", None) == mode:
             return
         self._legacy_migration_mode = mode
+        if _owui_version_below((0, 12, 2)):
+            # Before 0.12.0 update_chat_by_id replaces the whole chat JSON instead of
+            # merging it, and below 0.12.2 the pipe does not write output items yet.
+            logger.warning(
+                f"Legacy chat migration skipped: it needs OpenWebUI 0.12.2 or newer, this is {OPENWEBUI_VERSION}"
+            )
+            return
         self._legacy_migration_task = asyncio.create_task(
             self._run_legacy_migration(model.split(".", 1)[0], apply=mode == "on")
         )
@@ -6988,12 +7456,13 @@ class Pipe:
         has_write_file = bool(__tools__ and "write_file" in __tools__ and __tools__["write_file"].get("callable"))
         has_replace_file = bool(__tools__ and "replace_file_content" in __tools__ and __tools__["replace_file_content"].get("callable"))
         # Only bridge when Open Terminal is actually active for this request.
-        # `terminal_id` is OpenWebUI's canonical signal (set from the request
-        # body when a terminal session is attached); the callables can linger
-        # in __tools__ without an active terminal, so gating on presence alone
-        # is unreliable. No terminal_id → native tools are not injected and the
-        # request falls back to code_execution (see request_payload.py).
-        terminal_active = bool(__metadata__ and __metadata__.get("terminal_id"))
+        # `machine_id` (OpenWebUI >= 0.13.5; `terminal_id` before) is the
+        # canonical signal, set from the request body when a terminal session
+        # is attached; the callables can linger in __tools__ without an active
+        # terminal, so gating on presence alone is unreliable. Neither id →
+        # native tools are not injected and the request falls back to
+        # code_execution (see request_payload.py).
+        terminal_active = bool(__metadata__ and (__metadata__.get("machine_id") or __metadata__.get("terminal_id")))
         bash_active = self.valves.ENABLE_BASH_TOOL and has_run_command and terminal_active
         text_editor_active = (
             self.valves.ENABLE_TEXT_EDITOR_TOOL
@@ -7002,6 +7471,13 @@ class Pipe:
             and terminal_active
         )
         terminal_hidden_names: set[str] = set()
+        # OpenWebUI's run_program does the same job as Claude's programmatic tool
+        # calling, but reaches neither the Anthropic tools nor bash: only one goes out.
+        if ((__tools__ or {}).get("run_program") or {}).get("tool_id") == "builtin:run_program" and (
+            self.valves.ENABLE_PROGRAMMATIC_TOOL_CALLING
+            and self.get_model_info(actual_model_name).get("supports_programmatic_calling", False)
+        ):
+            anthropic_server_tool_names = anthropic_server_tool_names | {"run_program"}
         if bash_active:
             terminal_hidden_names.add("run_command")
         if text_editor_active:
@@ -7185,14 +7661,15 @@ class Pipe:
             advisor_model = __user__["valves"].ADVISOR_MODEL
 
             # Valid advisor models per executor, from the model compatibility
-            # table of the advisor tool docs (2026-11-10). allowed[0] is the
+            # table of the advisor tool docs (2026-12-23). allowed[0] is the
             # fallback when the configured advisor is not valid for the
             # executor, so each list starts with the strongest advisor every
-            # account can call (Mythos needs a verified organization).
+            # account can call (Mythos needs a verified organization, Opus 5.6
+            # 30-day data retention).
             fable_52 = ["claude-fable-5-2", "claude-mythos-5-2"]
             fable_51 = fable_52 + ["claude-fable-5-1", "claude-mythos-5-1"]
-            opus_5 = ["claude-opus-5-5", "claude-opus-5"] + fable_51 + ["claude-fable-5", "claude-mythos-5"]
-            opus_47 = opus_5 + ["claude-opus-4-8", "claude-opus-4-7", "claude-sonnet-5-5"]
+            opus_5 = ["claude-opus-5-5", "claude-opus-5"] + fable_51 + ["claude-fable-5", "claude-mythos-5", "claude-opus-5-6"]
+            opus_47 = opus_5 + ["claude-opus-4-8", "claude-opus-4-7", "claude-sonnet-5-5", "claude-sonnet-5-6"]
             sonnet_5 = opus_47 + ["claude-sonnet-5", "claude-haiku-5-5"]
             valid_advisors = {
                 "claude-fable-5-2": fable_52,
@@ -7201,12 +7678,14 @@ class Pipe:
                 "claude-mythos-5-1": fable_51,
                 "claude-fable-5": opus_5,
                 "claude-mythos-5": opus_5,
+                "claude-opus-5-6": opus_5,
                 "claude-opus-5-5": opus_5,
                 "claude-opus-5": opus_5,
                 "claude-opus-4-8": opus_47,
                 "claude-opus-4-7": opus_47,
                 "claude-opus-4-6": sonnet_5 + ["claude-opus-4-6"],
-                "claude-sonnet-5-5": opus_5 + ["claude-sonnet-5-5"],
+                "claude-sonnet-5-6": opus_5 + ["claude-sonnet-5-6"],
+                "claude-sonnet-5-5": opus_5 + ["claude-sonnet-5-5", "claude-sonnet-5-6"],
                 "claude-sonnet-5": sonnet_5,
                 "claude-sonnet-4-6": sonnet_5 + ["claude-opus-4-6", "claude-sonnet-4-6"],
                 "claude-haiku-5-5": sonnet_5,
@@ -7325,6 +7804,18 @@ class Pipe:
         user_excludes = normalize_tool_name_list(
             __user__["valves"].TOOL_SEARCH_EXCLUDE_TOOLS
         )
+        # OpenWebUI marks its own tools in __tools__: tool_id "builtin:<name>",
+        # Open Terminal "machine:<id>" (0.13.5+) or "terminal:<id>". Those this
+        # pipe does not list, or listed only after a user may have saved the
+        # valve, are excluded like the rest. Older names stay under the valve,
+        # which is how a user opts one into deferral.
+        user_excludes |= {
+            name
+            for name, tool in (__tools__ or {}).items()
+            if (name not in OPENWEBUI_BUILTIN_TOOL_NAMES or name in OPENWEBUI_BUILTIN_TOOL_NAMES_SINCE_0_11_4)
+            and isinstance(tool, dict)
+            and str(tool.get("tool_id") or "").startswith(("builtin:", "machine:", "terminal:"))
+        }
 
         for claude_tool in claude_tools:
             # Check if tool should be deferred for tool search
@@ -7412,12 +7903,90 @@ class Pipe:
             return not self.get_model_info(actual_model_name).get("supports_programmatic_calling", False)
         return True
 
-    async def _get_pdf_base64_from_file_id(self, file_id: str) -> Optional[tuple[str, str]]:
+    async def _may_read_file(self, record: Any, user: Optional[dict]) -> bool:
+        """OpenWebUI's own rule for reading a file: owner, admin, or shared with the user.
+
+        File ids come from the client, and OpenWebUI checks them only where it
+        reads a file itself (retrieval/utils.py), not before the pipe. Without
+        its check, or without a known user, only the owner may read.
+        """
+        user_id = (user or {}).get("id")
+        if not user_id:
+            return False
+        if record.user_id == user_id:
+            return True
+        try:
+            from open_webui.utils.access_control.files import has_access_to_file
+
+            return user.get("role") == "admin" or bool(
+                await has_access_to_file(record.id, "read", self._owui_user(user))
+            )
+        except Exception as e:
+            logger.warning(f"Access to file {record.id} could not be checked, only its owner may read it: {e}")
+            return False
+
+    async def _load_file(self, file_id: str, user: Optional[dict]) -> Any:
+        """The file's record, or None if it does not exist or ``user`` may not read it."""
+        record = await Files.get_file_by_id(file_id)
+        if record and not await self._may_read_file(record, user):
+            logger.warning(f"File {file_id} refused: the user may not read it")
+            return None
+        return record
+
+    async def _drop_unreadable_files(
+        self,
+        files: Optional[List[Dict[str, Any]]],
+        markers: List[str],
+        user: Optional[dict],
+        status: Any,
+        told: set,
+    ) -> tuple[List[Dict[str, Any]], List[str]]:
+        """``files`` and ``markers`` without the files ``user`` may not read, telling the user once per file.
+
+        Only for the message: every place that reads a file checks again (_load_file).
+        """
+
+        async def readable(file_id: Any, name: str) -> bool:
+            """False for an existing file the user may not read."""
+            if not FILES_AVAILABLE or not isinstance(file_id, str) or not file_id:
+                return True
+            if file_id in told:
+                return False
+            try:
+                record = await Files.get_file_by_id(file_id)
+            except Exception:
+                return True  # nothing can be read then either
+            if not record or await self._may_read_file(record, user):
+                return True
+            told.add(file_id)
+            logger.warning(f"File {file_id} refused: the user may not read it")
+            await status.notification(
+                f"{name or 'A file'} was not sent to Claude: you do not have access to it.", type="warning"
+            )
+            return False
+
+        kept_files = [
+            f for f in files or [] if f.get("type") != "file" or await readable(f.get("id"), f.get("name", ""))
+        ]
+        kept_markers = []
+        for entry in markers:
+            parts = entry.split(":", 2)
+            if len(parts) == 3 and parts[1] in ("pdf", "fctx", "upload"):
+                file_id, _, name = unquote(parts[2]).partition(":")
+                if not await readable(file_id, name):
+                    continue
+            kept_markers.append(entry)
+        return kept_files, kept_markers
+
+    async def _get_pdf_base64_from_file_id(
+        self, file_id: str, user: Optional[dict] = None
+    ) -> Optional[tuple[str, str]]:
         """
         Read a PDF file from storage and return base64 encoded data.
 
         Args:
             file_id: The OpenWebUI file ID
+            user: The requesting user (``__user__``), who must be allowed to read it
 
         Returns:
             tuple[str, str]: (base64_data, filename) or None if not available
@@ -7427,7 +7996,7 @@ class Pipe:
             return None
 
         try:
-            file = await Files.get_file_by_id(file_id)
+            file = await self._load_file(file_id, user)
             if not file:
                 logger.warning(f"File not found: {file_id}")
                 return None
@@ -7495,6 +8064,31 @@ class Pipe:
                 ids.extend(Pipe._collect_file_ids(item))
         return ids
 
+    @staticmethod
+    def _written_user_messages(processed_messages: List[Dict[str, Any]]) -> List[tuple[int, int]]:
+        """(index among the user-role messages, position in the list) of every message the user wrote.
+
+        OpenWebUI 0.13 puts hidden tool results (skill list, memories, attached
+        knowledge) after the question; they arrive as a user message of
+        tool_result blocks and are left out here. The index still counts them,
+        so anchors stored by earlier versions keep pointing at the same message.
+        """
+        written: List[tuple[int, int]] = []
+        index = -1
+        for position, m in enumerate(processed_messages):
+            if m.get("role") != "user":
+                continue
+            index += 1
+            content = m.get("content")
+            only_tool_results = (
+                isinstance(content, list)
+                and bool(content)
+                and all(isinstance(b, dict) and b.get("type") == "tool_result" for b in content)
+            )
+            if not only_tool_results:
+                written.append((index, position))
+        return written
+
     @classmethod
     def _resolve_full_context_anchors(
         cls,
@@ -7504,6 +8098,8 @@ class Pipe:
         previous_marker_metadata: List[str],
         processed_messages: List[Dict[str, Any]],
         raw_messages: Optional[List[Dict[str, Any]]] = None,
+        include=None,
+        legacy_idx: Optional[Dict[str, int]] = None,
     ) -> tuple[Dict[str, int], Dict[str, str]]:
         """Decide which user message each full-context file belongs to.
 
@@ -7514,13 +8110,17 @@ class Pipe:
         Anchor priority per file:
           1) a marker persisted by an earlier pipe turn,
           2) ownership in OpenWebUI's raw ``message.files``,
-          3) the latest user message, for genuinely new uploads.
+          3) ``legacy_idx``, the index older versions stored for Files API
+             uploads; it could name a tool result, then the message before it,
+          4) the latest user message, for genuinely new uploads.
 
         Files known only from prior markers are re-included, because OpenWebUI
         does not reliably re-send full-context files in ``__files__`` on
         follow-up turns; dropping them would make the block vanish mid-history.
 
-        ``accept`` filters by filename (PDF vs. everything else). Returns
+        ``accept`` filters by filename (PDF vs. everything else). ``include``
+        picks the files of ``__files__`` that qualify at all (default: those
+        the user attached with ``context == "full"``). Returns
         ``(file_id -> anchor_msg_idx, file_id -> filename)``, both ordered by
         (anchor, file_id) so the rendered block order cannot drift between turns
         just because the underlying dicts were populated from different sources.
@@ -7542,25 +8142,9 @@ class Pipe:
                 if fname_part:
                     prior_filename[file_id_part] = fname_part
 
-        # The latest message the user wrote. OpenWebUI 0.13 puts hidden tool
-        # results (skill list, memories, attached knowledge) after it, which
-        # arrive as a user message of tool_result blocks: a file does not belong
-        # there. Indexes still count every user-role message, so anchors stored
-        # by earlier versions keep pointing at the same message.
-        latest_user_msg_idx = 0
-        user_msg_idx = -1
-        for m in processed_messages:
-            if m.get("role") != "user":
-                continue
-            user_msg_idx += 1
-            content = m.get("content")
-            only_tool_results = (
-                isinstance(content, list)
-                and bool(content)
-                and all(isinstance(b, dict) and b.get("type") == "tool_result" for b in content)
-            )
-            if not only_tool_results:
-                latest_user_msg_idx = user_msg_idx
+        # The latest message the user wrote: a file does not belong to a tool result.
+        written_msg_idx = [index for index, _ in cls._written_user_messages(processed_messages)]
+        latest_user_msg_idx = written_msg_idx[-1] if written_msg_idx else 0
 
         raw_file_msg_idx: Dict[str, int] = {}
         if raw_messages:
@@ -7570,13 +8154,20 @@ class Pipe:
                     continue
                 raw_user_msg_idx += 1
                 for file_id in cls._collect_file_ids(raw_msg.get("files")):
-                    raw_file_msg_idx.setdefault(file_id, raw_user_msg_idx)
+                    # raw_messages keep tool results apart (role "tool")
+                    if raw_user_msg_idx < len(written_msg_idx):
+                        raw_file_msg_idx.setdefault(file_id, written_msg_idx[raw_user_msg_idx])
+        for file_id, stored_idx in (legacy_idx or {}).items():
+            before = [i for i in written_msg_idx if i <= stored_idx]
+            raw_file_msg_idx.setdefault(file_id, before[-1] if before else latest_user_msg_idx)
 
         anchor: Dict[str, int] = {}
         filename: Dict[str, str] = {}
 
         for file in __files__ or []:
-            if file.get("type") != "file" or file.get("context") != "full":
+            if file.get("type") != "file" or not (
+                include(file) if include else file.get("context") == "full"
+            ):
                 continue
             file_id = file.get("id")
             if not file_id:
@@ -7602,7 +8193,7 @@ class Pipe:
             {fid: filename[fid] for fid, _ in ordered if fid in filename},
         )
 
-    async def _get_file_text_from_file_id(self, file_id: str) -> Optional[str]:
+    async def _get_file_text_from_file_id(self, file_id: str, user: Optional[dict] = None) -> Optional[str]:
         """Return the plain text OpenWebUI extracted for a file, or None.
 
         This is the same content OpenWebUI itself injects into its ``<context>``
@@ -7613,7 +8204,7 @@ class Pipe:
         if not FILES_AVAILABLE:
             return None
         try:
-            file = await Files.get_file_by_id(file_id)
+            file = await self._load_file(file_id, user)
         except Exception as e:
             logger.warning(f"Full-context text: could not load file {file_id}: {e}")
             return None
@@ -7625,6 +8216,91 @@ class Pipe:
             return content.strip()
         return None
 
+    @staticmethod
+    async def _owui_always_full_context() -> bool:
+        """OpenWebUI's admin switch "Always use full context" (rag.full_context)."""
+        try:
+            from open_webui.models.config import Config
+
+            return bool(await Config.get("rag.full_context"))
+        except Exception:
+            return False
+
+    async def _full_text_file_ids(
+        self, __files__: Optional[List[Dict[str, Any]]], __metadata__: Optional[dict], user: Optional[dict] = None
+    ) -> set:
+        """Files whose whole extracted text OpenWebUI puts into the prompt.
+
+        Either the user chose Full Context, the admin switch "Always use full
+        context" is on, or the text is under OpenWebUI's full-text threshold
+        (rag.full_context_char_threshold). The threshold is not recomputed here:
+        ``__metadata__["sources"]`` holds what OpenWebUI actually injected, and a
+        whole-file source is one document equal to the file's stored text, where
+        retrieval yields chunks.
+
+        The admin switch leaves ``context`` unset in the frontend (the toggle is
+        hidden) and sends every chunk of a large file, so the stored text is the
+        same content in one cacheable block. It never makes a PDF native: that
+        stays the user's click, as in the UI.
+        """
+        always = await self._owui_always_full_context()
+        ids = {
+            f["id"]
+            for f in __files__ or []
+            if f.get("type") == "file"
+            and f.get("id")
+            and (f.get("context") == "full" or (always and not f.get("collection_name") and not f.get("docs")))
+        }
+        for source in (__metadata__ or {}).get("sources") or []:
+            if not isinstance(source, dict):
+                continue
+            item = source.get("source") or {}
+            file_id = item.get("id")
+            docs = source.get("document") or []
+            if item.get("type") != "file" or not file_id or file_id in ids or len(docs) != 1:
+                continue
+            text = await self._get_file_text_from_file_id(file_id, user)
+            if text and isinstance(docs[0], str) and docs[0].strip() == text:
+                ids.add(file_id)
+        return ids
+
+    @staticmethod
+    def _native_pdf_ids(
+        __files__: Optional[List[Dict[str, Any]]],
+        previous_marker_metadata: Optional[List[str]] = None,
+    ) -> Dict[str, str]:
+        """PDFs sent to Claude as native documents this turn: file_id -> filename.
+
+        Those attached with "Use Full Document" (``context == "full"``). A file
+        keeps the form its first marker gave it (``pdf`` or ``fctx``), so
+        switching USE_PDF_NATIVE_UPLOAD mid-chat neither sends it twice nor
+        rewrites the cached prefix.
+        """
+        prior: Dict[str, tuple] = {}
+        for entry in previous_marker_metadata or []:
+            parts = entry.split(":", 2)
+            if len(parts) < 3 or parts[1] not in ("pdf", "fctx"):
+                continue
+            file_id, _, name = unquote(parts[2]).partition(":")
+            if file_id:
+                prior.setdefault(file_id, (parts[1], name))
+
+        native = {fid: name for fid, (kind, name) in prior.items() if kind == "pdf"}
+        for f in __files__ or []:
+            file_id = f.get("id")
+            name = f.get("name", "")
+            if (
+                f.get("type") == "file"
+                and file_id
+                and file_id not in prior
+                and f.get("context") == "full"
+                and name.lower().endswith(".pdf")
+                and not f.get("collection_name")
+                and not f.get("docs")
+            ):
+                native[file_id] = name
+        return native
+
     async def _get_full_context_texts(
         self,
         __files__: Optional[List[Dict[str, Any]]],
@@ -7632,6 +8308,9 @@ class Pipe:
         processed_messages: List[Dict[str, Any]],
         raw_messages: Optional[List[Dict[str, Any]]] = None,
         exclude_pdfs: bool = True,
+        full_text_ids: Optional[set] = None,
+        native_pdf_ids: Optional[set] = None,
+        user: Optional[dict] = None,
     ) -> tuple[Dict[int, List[Dict[str, Any]]], List[str], List[str]]:
         """Turn non-native full-context uploads into anchored, cacheable text blocks.
 
@@ -7659,6 +8338,11 @@ class Pipe:
         if not FILES_AVAILABLE:
             return blocks_by_user_msg, markers, filenames
 
+        include = None
+        if full_text_ids is not None:
+            # Whole files OpenWebUI injects: chosen by the user or under its
+            # full-text threshold. Native PDFs are sent as documents instead.
+            include = lambda f: f.get("id") in full_text_ids and f.get("id") not in (native_pdf_ids or ())
         anchors, names = self._resolve_full_context_anchors(
             "fctx",
             lambda name: not (exclude_pdfs and name.lower().endswith(".pdf")),
@@ -7666,10 +8350,11 @@ class Pipe:
             previous_marker_metadata,
             processed_messages,
             raw_messages,
+            include=include,
         )
 
         for file_id, anchor_msg_idx in anchors.items():
-            content = await self._get_file_text_from_file_id(file_id)
+            content = await self._get_file_text_from_file_id(file_id, user)
             if not content:
                 continue
             title = names.get(file_id) or file_id
@@ -7698,6 +8383,8 @@ class Pipe:
         previous_marker_metadata: List[str],
         processed_messages: List[Dict[str, Any]],
         raw_messages: Optional[List[Dict[str, Any]]] = None,
+        native_pdf_ids: Optional[set] = None,
+        user: Optional[dict] = None,
     ) -> tuple[Dict[int, List[Dict[str, Any]]], List[str]]:
         """
         Extract PDFs from __files__ that should be uploaded as native documents.
@@ -7739,13 +8426,14 @@ class Pipe:
             previous_marker_metadata,
             processed_messages,
             raw_messages,
+            include=None if native_pdf_ids is None else (lambda f: f.get("id") in native_pdf_ids),
         )
 
         for file_id, anchor_msg_idx in pdf_anchor.items():
             # Re-load base64 every turn (Anthropic native PDF blocks have no
             # file-id reuse; the bytes must be present for the cache prefix to
             # remain stable)
-            result = await self._get_pdf_base64_from_file_id(file_id)
+            result = await self._get_pdf_base64_from_file_id(file_id, user)
             if not result:
                 continue
             encoded_data, filename = result
@@ -7828,140 +8516,182 @@ class Pipe:
             logger.error(f"Failed to download file {file_id}: {e}")
             return f"⚠️ Failed to download file {file_id}"
 
+    @staticmethod
+    def _insert_file_blocks(
+        processed_messages: List[Dict[str, Any]], blocks_by_user_msg: Dict[int, List[Dict[str, Any]]]
+    ) -> None:
+        """Put each block list at the start of its user message, after any tool results (the API wants those first)."""
+        user_messages = [m for m in processed_messages if m["role"] == "user"]
+        for index, blocks in blocks_by_user_msg.items():
+            if index >= len(user_messages):
+                continue
+            msg = user_messages[index]
+            content = msg["content"]
+            if isinstance(content, str):
+                content = [{"type": "text", "text": content}]
+            at = 0
+            while at < len(content) and content[at].get("type") == "tool_result":
+                at += 1
+            msg["content"] = content[:at] + blocks + content[at:]
+
+    def _effective_api_key(self, user: Optional[dict]) -> str:
+        """The key this user's requests go out with: their own, else the admin's (may be encrypted)."""
+        own = getattr((user or {}).get("valves"), "ANTHROPIC_API_KEY", "") or ""
+        return own.strip() or self.valves.ANTHROPIC_API_KEY
+
+    def _api_key_scope(self, api_key: str) -> str:
+        """Short one-way fingerprint of key, endpoint and workspace.
+
+        Anthropic's files and containers exist only in the key's workspace.
+        """
+        import hashlib
+
+        parts = (
+            decrypt_valve_secret(api_key).strip(),
+            self.valves.ANTHROPIC_BASE_URL.strip().rstrip("/") or self._DEFAULT_API_BASE,
+            (self.valves.ANTHROPIC_WORKSPACE_ID or "").strip(),
+        )
+        return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:16]
+
     async def _process_files_api_data(
         self,
         __files__: Optional[List[Dict[str, Any]]],
         __event_emitter__: Callable[[Dict[str, Any]], Awaitable[None]],
         processed_messages: List[Dict[str, Any]],
-    ) -> tuple[Dict[int, List[Dict[str, Any]]], List[str]]:
-        """
-        Process files for Anthropic Files API using container_upload.
+        previous_marker_metadata: Optional[List[str]] = None,
+        raw_messages: Optional[List[Dict[str, Any]]] = None,
+        user: Optional[dict] = None,
+        container_since: Optional[int] = None,
+    ) -> tuple[Dict[int, List[Dict[str, Any]]], List[str], Dict[str, str]]:
+        """Upload the attached files to Anthropic's Files API for code execution.
 
-        Uploads files to Anthropic and caches the file_id in OpenWebUI file metadata.
-        Tracks which user message each file belongs to for correct positioning.
+        Every attached file counts, with or without Use Full Document; images
+        go through vision and knowledge collections stay with OpenWebUI. The
+        OpenWebUI file's metadata caches one Anthropic file id per key scope;
+        an ``anthropic_file_id`` of older versions does not say which key it
+        belongs to, so such a file is uploaded once more. A marker
+        pins each file to the message it was attached to, like the PDFs and
+        texts above.
 
-        Returns:
-            tuple: (
-                Dict mapping user_msg_number → list of container_upload blocks,
-                List of filenames that were processed (for RAG source removal)
-            )
+        A new container only mounts the uploads of the newest message (measured
+        2026-12-23), so a file the current container lacks is also put there.
+        That copy stays in its message on later turns, with a marker of its own:
+        taking it out again would rewrite the cached prefix and invalidate the
+        thinking signed behind it. Chats in which Claude never runs code gain
+        one small block per file and turn.
+
+        ``container_since``: how many messages the request had that created the
+        container this one reuses (the number in the first marker of that
+        container); None if there is no usable container.
+
+        Returns ``(anchor_msg_idx -> container_upload blocks, markers,
+        file_id -> filename)``. A file that is not in the last one was not
+        uploaded; the user has been told.
         """
         blocks_by_user_msg: Dict[int, List[Dict[str, Any]]] = {}
-        processed_filenames: List[str] = []
+        markers: List[str] = []
+        uploaded: Dict[str, str] = {}
         status = StatusEmitter(__event_emitter__)
 
-        async def emit_status(description: str, *, done: bool = False) -> None:
-            """Emit a status update via StatusEmitter."""
-            if done:
-                await status.complete(description)
-            else:
-                await status.activity(description)
+        api_key = self._effective_api_key(user)
+        scope = self._api_key_scope(api_key)
 
-        async def emit_notification(content: str, *, type: str = "warning") -> None:
-            """Emit a notification via StatusEmitter."""
-            await status.notification(content, type=type)
-
-        if not __files__:
-            return blocks_by_user_msg, processed_filenames
-        if not FILES_AVAILABLE:
-            await emit_status("Files API unavailable", done=True)
-            await emit_notification(
-                "Anthropic Files API mode was requested, but OpenWebUI Files/Storage support is unavailable in this runtime."
-            )
-            return blocks_by_user_msg, processed_filenames
+        async def failed(name: str, reason: str) -> None:
+            """Tell the user that a file did not reach Claude's container."""
+            # An HTTP library may quote a header it rejects.
+            reason = reason.replace(decrypt_valve_secret(api_key).strip() or "\0", "[API key]")
+            logger.error(f"Files API upload of {name} failed: {reason}")
+            await status.notification(f"{name} could not be uploaded to Anthropic: {reason[:200]}", type="warning")
 
         import io
 
-        # Count user messages to determine "current" position for new files
-        user_msg_count = sum(1 for m in processed_messages if m["role"] == "user")
-        current_user_msg_num = max(0, user_msg_count - 1)  # 0-based
-
-        client = self._build_anthropic_client(self.valves.ANTHROPIC_API_KEY)
-
-        for file in __files__:
-            # Skip non-file entries (RAG chunks, knowledge base refs, etc.)
+        records: Dict[str, Any] = {}
+        legacy_idx: Dict[str, int] = {}
+        for file in __files__ or []:
+            file_id = file.get("id")
+            # A plain upload may name its own collection, file-<id>.
             if (
                 file.get("type") != "file"
-                or file.get("context") != "full"
-                or file.get("collection_name")
+                or not file_id
                 or file.get("docs")
+                or file.get("collection_name") not in (None, "", f"file-{file_id}")
             ):
                 continue
-
-            file_id_owui = file.get("id")
-            file_name = file.get("name", "unknown")
-            if not file_id_owui:
+            record = await self._load_file(file_id, user)
+            meta = (record.meta if record else None) or {}
+            content_type = file.get("content_type") or meta.get("content_type") or ""
+            if content_type.startswith("image/"):
                 continue
+            records[file_id] = record
+            if isinstance(meta.get("anthropic_file_msg_idx"), int):
+                legacy_idx[file_id] = meta["anthropic_file_msg_idx"]
 
-            # Skip images — they use Vision (base64/URL), not Files API
-            content_type = file.get("content_type", "")
-            if not content_type:
-                # Fallback: check OpenWebUI file meta for content_type
-                file_record_check = await Files.get_file_by_id(file_id_owui)
-                if file_record_check and file_record_check.meta:
-                    content_type = file_record_check.meta.get("content_type", "")
-            if content_type and content_type.startswith("image/"):
-                logger.debug(f"Skipping image file for Files API: {file_id_owui} ({content_type})")
+        anchors, names = self._resolve_full_context_anchors(
+            "upload",
+            lambda name: True,
+            __files__,
+            previous_marker_metadata or [],
+            processed_messages,
+            raw_messages,
+            include=lambda f: f.get("id") in records,
+            legacy_idx=legacy_idx,
+        )
+        client = self._build_anthropic_client(api_key)
+
+        pinned: Dict[str, set] = {}
+        for entry in previous_marker_metadata or []:
+            parts = entry.split(":", 2)
+            if len(parts) == 3 and parts[1] == "upload" and parts[0].isdigit():
+                pinned.setdefault(unquote(parts[2]).partition(":")[0], set()).add(int(parts[0]))
+        written = self._written_user_messages(processed_messages)
+        newest = written[-1][0] if written else 0
+        # The container holds what the message it was created for, or a later one, brought along.
+        mounted_from = None
+        if container_since is not None:
+            mounted_from = max((index for index, position in written if position < container_since), default=0)
+
+        for file_id in sorted(anchors):
+            record = records[file_id] if file_id in records else await self._load_file(file_id, user)
+            name = names.get(file_id) or getattr(record, "filename", None) or file_id
+            if not record:
+                await failed(name, "the file no longer exists or you do not have access to it.")
                 continue
-
-            # Look up OpenWebUI file record for cached anthropic_file_id
-            file_record = await Files.get_file_by_id(file_id_owui)
-            if not file_record:
-                logger.warning(f"File not found in DB: {file_id_owui}")
-                continue
-
-            meta = file_record.meta or {}
-            anthropic_file_id = meta.get("anthropic_file_id")
-            msg_num = meta.get("anthropic_file_msg_idx")
-
-            if anthropic_file_id:
-                # Cached — reuse without re-uploading
-                if msg_num is None:
-                    msg_num = current_user_msg_num
-                logger.debug(f"♻️ Reusing cached file {file_id_owui} → {anthropic_file_id} (msg {msg_num})")
-            else:
-                # New file — upload to Anthropic
+            cached = (record.meta or {}).get("anthropic_file_ids")
+            cached = cached if isinstance(cached, dict) else {}
+            anthropic_file_id = cached.get(scope)
+            if not anthropic_file_id:
                 try:
-                    file_path = Storage.get_file(file_record.path)
+                    file_path = Storage.get_file(record.path)
                     if not file_path or not Path(file_path).is_file():
-                        logger.warning(f"File not on disk: {file_id_owui}")
+                        await failed(name, "the file is missing in Open WebUI's storage.")
                         continue
-
                     with open(file_path, "rb") as f:
                         file_content = f.read()
-
-                    await emit_status(f"☁️ Uploading {file_name}...")
-
-                    upload_result = await client.beta.files.upload(
-                        file=(file_name, io.BytesIO(file_content)),
-                    )
+                    await status.activity(f"☁️ Uploading {name}...")
+                    upload_result = await client.beta.files.upload(file=(name, io.BytesIO(file_content)))
                     anthropic_file_id = upload_result.id
-                    msg_num = current_user_msg_num
-
-                    # Cache in OpenWebUI file metadata
-                    await Files.update_file_metadata_by_id(file_id_owui, {
-                        "anthropic_file_id": anthropic_file_id,
-                        "anthropic_file_msg_idx": msg_num,
-                    })
-
-                    logger.info(f"☁️ Uploaded {file_id_owui} → {anthropic_file_id} (msg {msg_num})")
-
-                    await emit_status(f"☁️ Uploaded {file_name}", done=True)
+                    await Files.update_file_metadata_by_id(
+                        file_id, {"anthropic_file_ids": {**cached, scope: anthropic_file_id}}
+                    )
+                    logger.info(f"☁️ Uploaded {file_id} → {anthropic_file_id}")
+                    await status.complete(f"☁️ Uploaded {name}")
                 except Exception as e:
-                    logger.error(f"Failed to upload {file_id_owui}: {e}")
-                    await emit_notification(f"Failed to upload {file_name}: {str(e)[:100]}")
+                    await failed(name, str(e))
                     continue
 
-            # Group container_upload block by user message number
-            if msg_num not in blocks_by_user_msg:
-                blocks_by_user_msg[msg_num] = []
-            blocks_by_user_msg[msg_num].append({
-                "type": "container_upload",
-                "file_id": anthropic_file_id,
-            })
-            processed_filenames.append(file_name)
+            known = pinned.get(file_id, set())
+            places = known or {anchors[file_id]}
+            if mounted_from is None or max(places) < mounted_from:
+                places = places | {newest}
+            for msg_idx in sorted(places):
+                blocks_by_user_msg.setdefault(msg_idx, []).append(
+                    {"type": "container_upload", "file_id": anthropic_file_id}
+                )
+                if msg_idx not in known:
+                    markers.append(self._create_metadata_marker("upload", f"{file_id}:{name}", messagenum=msg_idx))
+            uploaded[file_id] = name
 
-        return blocks_by_user_msg, processed_filenames
+        return blocks_by_user_msg, markers, uploaded
 
     async def _validate_and_get_skills(
         self,
@@ -8219,18 +8949,23 @@ class Pipe:
 
                 text = block.get("text", "")
                 match = PATTERN_RAG_MESSAGE.search(text)
-
-                if not match:
+                if match:
+                    start, end = match.span()
+                elif "<source id=" in text and block is content[-1]:
+                    # The trailing block _split_rag_into_trailing_block cut off
+                    # via the metadata signal, from a template the pattern does
+                    # not know: the whole block is the template.
+                    start, end = 0, len(text)
+                else:
                     new_content.append(block)
                     continue
 
                 # Found RAG content - extract and modify it
-                rag_content = match.group(0)
+                rag_content = text[start:end]
                 modified_rag = self._remove_sources_from_rag(
                     rag_content, filenames_to_remove
                 )
 
-                start, end = match.span()
                 if not modified_rag:
                     # All sources removed - remove entire RAG block
                     new_text = text[:start] + text[end:]
@@ -8309,6 +9044,47 @@ class Pipe:
         extracted_context = "\n\n".join(extracted_parts) if extracted_parts else None
         return cleaned_text.strip(), extracted_context
 
+    # Counted from the container's creation. The API's expires_at must not be used
+    # here: it is a rolling value about an hour after the last use, and a container
+    # comes back under its id, with its files, long after that (measured 2026-12-23).
+    # The real limit is 30 days after creation (docs, "Container reuse"); one day is
+    # the margin, because a request with a dead id may get no error: Claude then
+    # just has no shell and no files.
+    CONTAINER_LIFETIME_SECONDS = 29 * 24 * 3600
+
+    def _container_signature(self, user: Optional[dict], container: str) -> str:
+        """Ties ``valid_until:container_id`` to the user and the API key; "" when that is impossible.
+
+        Containers belong to the API key's workspace, so the API lets every
+        user of the pipe into them, and the marker sits in the chat text: a
+        cloned or edited chat can name somebody else's container.
+        """
+        secret = os.environ.get("WEBUI_SECRET_KEY", "").strip()
+        user_id = str((user or {}).get("id") or "")
+        if not (secret and user_id):
+            return ""
+        try:
+            scope = self._api_key_scope(self._effective_api_key(user))
+        except ValueError:  # the stored key cannot be decrypted
+            return ""
+        message = "\0".join(("anthropic-container", user_id, scope, container))
+        return hmac.new(secret.encode(), message.encode(), hashlib.sha256).hexdigest()
+
+    def _container_marker_value(self, user: Optional[dict], container_id: str) -> str:
+        """``signature:valid_until:container_id`` for a new container, "" when it cannot be signed."""
+        container = f"{int(time.time()) + self.CONTAINER_LIFETIME_SECONDS}:{container_id}"
+        signature = self._container_signature(user, container)
+        return f"{signature}:{container}" if signature else ""
+
+    def _own_container_id(self, user: Optional[dict], marker_value: str) -> Optional[str]:
+        """The container id of a marker written for this user and key, else None (also when it is too old)."""
+        signature, _, container = marker_value.partition(":")
+        expected = self._container_signature(user, container)
+        if not expected or not hmac.compare_digest(signature.encode(), expected.encode()):
+            return None
+        valid_until, _, container_id = container.partition(":")
+        return container_id if int(valid_until) > time.time() else None
+
     def _create_metadata_marker(self, id: str, value: str, messagenum: int = 0) -> str:
         """Build a URL-encoded inline metadata marker string for embedding in assistant text."""
         # URL-encode to handle special characters
@@ -8355,7 +9131,8 @@ class Pipe:
     def _decode_block_payload(payload_b64: str) -> Optional[Any]:
         """Decode a base64-encoded JSON payload. Returns None on failure."""
         try:
-            return json.loads(base64.b64decode(payload_b64).decode("utf-8"))
+            block = json.loads(base64.b64decode(payload_b64).decode("utf-8"))
+            return without_file_refs(block) if _is_result_block(block) else block
         except Exception:
             return None
 
@@ -8474,13 +9251,12 @@ class Pipe:
     ) -> str:
         """Bridge native bash tool calls to Open Terminal's run_command callable.
 
-        Open Terminal's `run_command` is *asynchronous*: it returns a process
-        descriptor (``id``, ``status="running"``, empty ``output``) immediately
-        and the actual stdout/stderr must be polled via ``get_process_status``.
-        This wrapper hides that detail from the model — it polls until the
-        process completes (or times out) and returns a single concatenated
-        result string, so Claude's bash tool semantics ("send command, receive
-        output") are preserved.
+        Open Terminal's `run_command` returns a process descriptor. While its
+        status is "running" (after `wait` seconds, up to 300), the rest of the
+        output has to be polled via ``get_process_status``. This wrapper hides
+        that from the model: it polls until the process completes (or times
+        out) and returns one result string. In a saved chat on OpenWebUI 0.14+
+        a running command is left to OpenWebUI, see ``_run_terminal_command``.
 
         - {command: "..."}  → run_command + poll until done.
         - {restart: true}   → no native restart endpoint exists; reset CWD via `cd ~`.
@@ -8490,7 +9266,12 @@ class Pipe:
             if not run_cmd:
                 return "Error: run_command callable is not available."
             if tool_input.get("restart"):
-                await run_cmd(command="cd ~")
+                # Without `wait`, Open Terminal before 0.19.2 returns "running" at once, and
+                # OpenWebUI 0.14 answers that with a new, paid reply when the command exits.
+                try:
+                    await run_cmd(command="cd ~", wait=10)
+                except TypeError:
+                    await run_cmd(command="cd ~")
                 await self._emit_terminal_event(emitter, "run_command")
                 return "Bash session reset (working dir → $HOME)."
             command = tool_input.get("command", "")
@@ -8500,6 +9281,8 @@ class Pipe:
             result = await self._run_terminal_command(__tools__, command)
             await self._emit_terminal_event(emitter, "run_command")
             return result
+        except MachineOffline as e:
+            return f"Error: {e}"
         except Exception as e:
             logger.exception("bash dispatch failed")
             return f"Error executing bash command: {e}"
@@ -8507,9 +9290,10 @@ class Pipe:
     async def _run_terminal_command(self, __tools__: dict, command: str) -> str:
         """Run a shell command via Open Terminal and wait for its result.
 
-        Open Terminal's ``run_command`` is asynchronous by default, but both
         ``run_command`` and ``get_process_status`` accept a server-side
         long-poll ``wait`` (≤300s) that returns early when the process exits.
+        Without it, ``run_command`` waits 300 s since Open Terminal 0.19.2 and
+        returned at once before.
         Prefer that; fall back to sleep-polling for older terminal builds.
         Path/query parameter names must match the OpenAPI spec exactly
         (``process_id``, not ``id``) — OpenWebUI's tool wrapper silently drops
@@ -8530,6 +9314,10 @@ class Pipe:
             return self._stringify_terminal_result(raw)
         status = data.get("status")
         if status and status != "running":
+            return self._format_bash_process_result(data)
+        if data.get("note"):
+            # OpenWebUI 0.14 in a saved chat watches the command itself and starts a
+            # new reply with its result. Polling on would deliver the output twice.
             return self._format_bash_process_result(data)
 
         process_id = data["id"]
@@ -8609,12 +9397,12 @@ class Pipe:
             return True, None
 
         name = tool_call_data.get("name", "tool")
+        # shown_input: the arguments without a stray `params` wrapper (client_tool.py)
+        shown = tool_call_data.get("shown_input", tool_call_data.get("input"))
         try:
-            args = json.dumps(
-                tool_call_data.get("input") or {}, ensure_ascii=False, indent=2
-            )
+            args = json.dumps(shown or {}, ensure_ascii=False, indent=2)
         except (TypeError, ValueError):
-            args = str(tool_call_data.get("input"))
+            args = str(shown)
         if len(args) > 2000:
             args = args[:2000] + "\n… (truncated)"
 
@@ -8630,7 +9418,7 @@ class Pipe:
                         "tool_call": {
                             "id": tool_call_data.get("id"),
                             "name": name,
-                            "arguments": tool_call_data.get("input") or {},
+                            "arguments": shown or {},
                         },
                     },
                 }
@@ -8658,16 +9446,25 @@ class Pipe:
         tool_call_data: dict,
         awaitable: Awaitable[Any],
         timeout_s: Optional[float] = None,
+        ask: bool = True,
     ) -> tuple[dict, Any, Optional[Exception]]:
         """Await a tool coroutine and keep its tool_use metadata attached.
 
         ``timeout_s`` overrides the generic TOOL_CALL_TIMEOUT valve — the Open
         Terminal bash/text_editor bridges poll internally up to
-        BASH_TOOL_TIMEOUT and must not be killed early by the generic limit."""
+        BASH_TOOL_TIMEOUT and must not be killed early by the generic limit.
+        ``ask=False`` skips the approval prompt (nothing runs)."""
+        name, args, tool = tool_call_data.get("resolved") or ("", {}, {})
+        tool_id = tool.get("tool_id")
+        if timeout_s is None and tool_id in OWUI_WAITING_TOOL_IDS:
+            timeout_s = float("inf")
         if timeout_s is None:
             timeout_s = getattr(self.valves, "TOOL_CALL_TIMEOUT", self.TOOL_CALL_TIMEOUT)
+            timeout_s = max(timeout_s, _machine_wait_limit(name, args, tool))
 
-        approved, denial = await self._await_tool_approval(tool_call_data)
+        approved, denial = True, None
+        if ask and tool_id != "builtin:ask_user":  # a question needs no permission, as in OpenWebUI
+            approved, denial = await self._await_tool_approval(tool_call_data)
         if not approved:
             if hasattr(awaitable, "close"):
                 awaitable.close()  # never started; release it without a warning
@@ -8685,6 +9482,69 @@ class Pipe:
             )
         except Exception as e:
             return tool_call_data, None, e
+
+    @staticmethod
+    def _owui_user(user: Any) -> Any:
+        """``__user__`` as OpenWebUI's UserModel, which its helpers expect; the dict itself if that fails."""
+        try:
+            from open_webui.models.users import UserModel
+
+            return UserModel(**{k: v for k, v in user.items() if k != "valves"})
+        except Exception:
+            return user
+
+    async def _finish_tool_result(
+        self,
+        request: Any,
+        metadata: Optional[dict],
+        user: Any,
+        emitter: Optional[Callable],
+        resolved: tuple,
+        raw: Any,
+    ) -> tuple[Any, list, list, list]:
+        """What OpenWebUI's own tool loop does with a tool's return value.
+
+        ``resolved`` is ``(name, args, tool entry)`` of the tool that ran.
+        Returns ``(result, files, embeds, image blocks)``; the result is a
+        string unless OpenWebUI's process_tool_result is unavailable or failed.
+        """
+        name, args, tool = resolved
+        tool_type = (tool or {}).get("type") or "pipe"
+        result, images, on_machine_event = raw, [], None
+        if tool_type == "terminal" and isinstance(raw, tuple):
+            try:  # OpenWebUI 0.13.5+
+                from open_webui.utils.middleware import build_machine_file_tool_result, machine_event_handler
+
+                result = build_machine_file_tool_result(name, args, raw, tool, metadata) or raw
+                on_machine_event = machine_event_handler
+            except ImportError:
+                pass
+        elif tool_type == "mcp" and isinstance(raw, list):
+            # process_tool_result turns these into file links, which Claude cannot open.
+            images = [
+                self._build_tool_result_image_block(item["mimeType"].split("/", 1)[1], item["data"], user)
+                for item in raw
+                if isinstance(item, dict)
+                and item.get("type") == "image"
+                and item.get("mimeType") in self.ANTHROPIC_IMAGE_TYPES
+                and item.get("data")
+            ]
+        if not (PROCESS_TOOL_RESULT_AVAILABLE and request):
+            return (raw[0] if isinstance(raw, tuple) and raw else raw), [], [], images
+        try:
+            result, files, embeds = await process_tool_result(
+                request, name, result, tool_type, metadata=metadata, user=self._owui_user(user)
+            )
+        except Exception as e:
+            logger.warning(f"process_tool_result failed for '{name}': {e}")
+            return (raw[0] if isinstance(raw, tuple) and raw else raw), [], [], images
+        images.extend(self._tool_result_file_images(files, user))
+        if on_machine_event:
+            try:
+                await on_machine_event(name, args, result, emitter)
+            except Exception:
+                logger.debug("machine event for '%s' failed", name, exc_info=True)
+        return result, files or [], embeds or [], images
 
     @staticmethod
     def _parse_terminal_payload(raw: Any) -> Any:
@@ -8737,8 +9597,14 @@ class Pipe:
             meta_bits.append("truncated=true")
         if "timed_out_after_s" in data:
             meta_bits.append(f"timed_out_after_s={data['timed_out_after_s']}")
+        if data.get("note"):
+            meta_bits.append(f"process_id={data.get('id')}")
+            if data.get("log_path"):
+                meta_bits.append(f"log_path={data['log_path']}")
         if meta_bits:
             parts.append("[" + " ".join(meta_bits) + "]")
+        if data.get("note"):
+            parts.append(str(data["note"]))
 
         if not parts:
             return "(no output)"
@@ -8837,6 +9703,8 @@ class Pipe:
 
             else:
                 return f"Error: unsupported text_editor command '{command}'."
+        except MachineOffline as e:
+            return f"Error: {e}"
         except Exception as e:
             logger.exception("text_editor dispatch failed")
             return f"Error in text_editor.{tool_input.get('command', '?')}: {e}"
@@ -9266,6 +10134,51 @@ class Pipe:
                 continue
         return None
 
+    # "Newest" entries (NEWEST_MODELS): alias id -> family.
+    NEWEST_ALIASES = {
+        f"claude-{family}-newest": family for family in ("opus", "sonnet", "haiku", "fable")
+    }
+
+    @staticmethod
+    def _newest_of(family: str, model_ids) -> Optional[str]:
+        """The id with the highest version in ``family`` (then the latest date), or None."""
+        # claude-opus-5, claude-opus-5-6, claude-opus-4-5-20251101, claude-opus-4-20250514
+        pattern = re.compile(rf"claude-{family}-(\d{{1,2}})(?:-(\d{{1,2}}))?(?:-(\d{{8}}))?")
+        found = [(match, i) for i in model_ids if (match := pattern.fullmatch(i))]
+        if not found:
+            return None
+        return max(found, key=lambda e: (int(e[0][1]), int(e[0][2] or 0), e[0][3] or ""))[1]
+
+    async def _ensure_model_capabilities(self) -> None:
+        """Load the model list if no capabilities are known yet.
+
+        The cache is empty after the function is updated or OpenWebUI restarts.
+        Until somebody opened the model list, chats ran on the conservative
+        defaults: other tools than before, so also another prompt cache.
+        """
+        if self._api_capabilities_cache or (getattr(self.valves, "ENABLED_MODELS", "") or "").strip():
+            return
+        if time.time() - Pipe._capabilities_failed_ts < self.CAPABILITIES_RETRY_SECONDS:
+            return
+        try:
+            await asyncio.wait_for(self._discover_anthropic_models(), self.CAPABILITIES_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
+            logger.warning("Model list did not load in time; using the built-in model data")
+        if not self._api_capabilities_cache:
+            Pipe._capabilities_failed_ts = time.time()
+
+    async def _resolve_newest_model(self, body: dict) -> dict:
+        """``body`` with a "newest" alias replaced by the real model id; the API does not know the alias."""
+        requested = str(body.get("model") or "")
+        alias = requested.split("/")[-1]
+        family = self.NEWEST_ALIASES.get(alias)
+        if not family:
+            return body
+        ids = [m["id"].removeprefix("anthropic/") for m in await self._discover_anthropic_models()]
+        real = self._newest_of(family, ids) or self._newest_of(family, self.MODEL_CAPABILITY_OVERRIDES)
+        logger.info(f"Model {alias} resolved to {real}")
+        return {**body, "model": requested.removesuffix(alias) + real}
+
     @classmethod
     def _parse_api_capabilities(cls, model) -> dict:
         """Parse capabilities from an Anthropic API ModelInfo object into our internal format."""
@@ -9413,7 +10326,46 @@ class Pipe:
         ]
         return hashlib.sha1("\x1f".join(parts).encode("utf-8")).hexdigest()
 
+    def _model_filter_allows(self, model_id: str) -> bool:
+        """True when MODEL_FILTER lets the bare model id into the model list.
+
+        Entries are fnmatch globs, case-insensitive on every OS (fnmatchcase on
+        lowercased strings; plain fnmatch ignores case on Windows only). An
+        entry without wildcards matches the exact id. ``!`` entries exclude
+        after the includes; only excludes start from all models.
+        """
+        entries = [
+            e.strip().lower()
+            for e in (getattr(self.valves, "MODEL_FILTER", "") or "").split(",")
+            if e.strip()
+        ]
+        includes = [e for e in entries if not e.startswith("!")]
+        excludes = [e[1:].strip() for e in entries if e.startswith("!")]
+        model_id = model_id.lower()
+        if includes and not any(fnmatch.fnmatchcase(model_id, p) for p in includes):
+            return False
+        return not any(fnmatch.fnmatchcase(model_id, p) for p in excludes if p)
+
     async def get_anthropic_models(self) -> List[dict]:
+        """OpenWebUI model dicts, narrowed by the MODEL_FILTER valve.
+
+        Only the listing is filtered: the capability cache keeps every model, so a
+        filter change needs no refetch and pipe() never consults the filter.
+        OpenWebUI itself rejects requests for ids missing from this list.
+        """
+        models = await self._discover_anthropic_models()
+        if getattr(self.valves, "NEWEST_MODELS", False):
+            ids = [m["id"].removeprefix("anthropic/") for m in models]
+            models = models + [
+                self._build_openwebui_model_entry(
+                    alias, self.get_model_info(real), f"Claude {family.capitalize()} (newest)"
+                )
+                for alias, family in self.NEWEST_ALIASES.items()
+                if (real := self._newest_of(family, ids))
+            ]
+        return [m for m in models if self._model_filter_allows(m["id"].removeprefix("anthropic/"))]
+
+    async def _discover_anthropic_models(self) -> List[dict]:
         """
         Fetches the current list of Anthropic models using the official Anthropic Python SDK.
         Parses capabilities from the API response and caches them.
@@ -9602,6 +10554,10 @@ class Pipe:
     # list or a memory-operations array will ever need.
     TASK_MAX_TOKENS_CAP = 8192
 
+    # Added to max_tokens for models that think by default. Thinking counts
+    # against it, and OpenWebUI allows 1000 tokens for a title and 4 for an emoji.
+    TASK_THINKING_HEADROOM = 2048
+
     # Response schemas for the task requests whose prompt asks for raw JSON.
     #
     # OpenWebUI parses these answers with json.loads and drops the whole task
@@ -9707,18 +10663,26 @@ class Pipe:
             messages = body.get("messages", [])
             model_info = self.get_model_info(actual_model_name)
 
+            max_tokens = body.get("max_tokens") or model_info.get("max_tokens", 4096)
+            always_thinks = model_info.get("thinking_always_on") or model_info.get("thinking_cannot_be_off")
+            can_turn_off = model_info.get("thinking_on_by_default")
+            if always_thinks or can_turn_off:
+                max_tokens += self.TASK_THINKING_HEADROOM
+
             # Build simple payload for task request (non-streaming)
             task_payload = {
                 "model": actual_model_name,
                 # The model's real output limit, but capped: a non-streaming
                 # request may not ask for more than TASK_MAX_TOKENS_CAP.
-                "max_tokens": min(
-                    body.get("max_tokens") or model_info.get("max_tokens", 4096),
-                    self.TASK_MAX_TOKENS_CAP,
-                ),
+                "max_tokens": min(max_tokens, self.TASK_MAX_TOKENS_CAP),
                 "messages": self._process_messages_for_task(messages),
                 "stream": False,
             }
+
+            # Tasks are bookkeeping: no thinking where the model allows that,
+            # the lowest effort (below) where it always thinks.
+            if can_turn_off:
+                task_payload["thinking"] = {"type": model_info.get("thinking_off_type", "disabled")}
 
             # Pin the response shape for the JSON-answering tasks, so a stray
             # markdown fence or a polite preamble can no longer cost OpenWebUI
@@ -9726,11 +10690,20 @@ class Pipe:
             response_schema = (
                 self.TASK_RESPONSE_SCHEMAS.get(task) if isinstance(task, str) else None
             )
+            if response_schema is None:
+                # Callers that bring their own schema, e.g. OpenWebUI's
+                # "structured_outputs" tool search engine (task "decisions").
+                response_format = body.get("response_format")
+                if isinstance(response_format, dict) and response_format.get("type") == "json_schema":
+                    response_schema = (response_format.get("json_schema") or {}).get("schema")
+            output_config: dict[str, Any] = {}
+            if always_thinks and model_info.get("supports_effort"):
+                output_config["effort"] = "low"
             if response_schema and model_info.get("supports_structured_outputs"):
-                task_payload["output_config"] = {
-                    "format": {"type": "json_schema", "schema": response_schema}
-                }
+                output_config["format"] = {"type": "json_schema", "schema": response_schema}
                 logger.debug(f"Structured output enabled for task {task}")
+            if output_config:
+                task_payload["output_config"] = output_config
 
             # Some task callers rely on their system prompt: OpenWebUI's memory
             # background review (metadata.task == "memory_review") instructs the
@@ -9759,29 +10732,51 @@ class Pipe:
             api_key = self.valves.ANTHROPIC_API_KEY
             client = self._build_anthropic_client(api_key)
 
-            try:
-                response = await client.messages.create(**task_payload)
-            except Exception as struct_err:
-                # Self-healing fallback. `supports_structured_outputs` can be
-                # wrong in the optimistic direction on a proxy endpoint that
-                # serves an Anthropic model id without implementing
-                # output_config. Losing the schema costs a markdown fence;
-                # losing the request costs the whole task, so retry plain
-                # rather than let the outer handler swallow it.
-                if "output_config" not in task_payload:
-                    raise
-                logger.warning(
-                    f"Task {task} rejected with structured outputs, retrying "
-                    f"without: {struct_err}"
+            # Self-healing fallbacks. `supports_structured_outputs` can be wrong
+            # in the optimistic direction on a proxy endpoint that serves an
+            # Anthropic model id without implementing output_config. Losing the
+            # schema costs a markdown fence; losing the request costs the whole
+            # task. The first fallback drops only the schema, the last one
+            # every optional field.
+            attempts = [task_payload]
+            if "format" in output_config:
+                plain = {k: v for k, v in task_payload.items() if k != "output_config"}
+                if "effort" in output_config:
+                    plain["output_config"] = {"effort": output_config["effort"]}
+                attempts.append(plain)
+            if "thinking" in attempts[-1] or "output_config" in attempts[-1]:
+                attempts.append(
+                    {k: v for k, v in task_payload.items() if k not in ("thinking", "output_config")}
                 )
-                task_payload.pop("output_config", None)
-                response = await client.messages.create(**task_payload)
+            while True:
+                task_payload = attempts.pop(0)
+                try:
+                    response = await client.messages.create(**task_payload)
+                except Exception as task_err:
+                    if not attempts:
+                        raise
+                    logger.warning(f"Task {task} rejected, retrying with fewer options: {task_err}")
+                    continue
+                # HTTP 200, but the JSON is cut off or missing: discard and resend.
+                if response.stop_reason == "schema_enforcement_failed" and attempts:
+                    logger.warning(f"Task {task}: schema_enforcement_failed, retrying without the schema")
+                    continue
+                break
+            if response.stop_reason == "max_tokens":
+                logger.warning(
+                    f"Task {task}: answer cut off at max_tokens={task_payload['max_tokens']}"
+                )
 
             # Extract text from response
             text_parts = []
             for content_block in response.content:
                 if content_block.type == "text":
                     text_parts.append(content_block.text)
+
+            # With a schema only the last text block is the answer: an earlier
+            # one can hold unfinished JSON (Opus / Sonnet 5.6 migration guides).
+            if "format" in task_payload.get("output_config", {}):
+                text_parts = text_parts[-1:]
 
             # Join without adding line breaks - preserve original formatting
             result = "".join(text_parts).strip()
@@ -9904,6 +10899,48 @@ class Pipe:
                 parts.append(text.strip())
 
         return "\n\n".join(parts)
+
+    _REFUSAL_LABELS = {
+        "cyber": "cybersecurity policy",
+        "cryptanalysis": "cryptanalysis policy",
+        "bio": "biological safety policy",
+        "frontier_llm": "frontier AI development policy",
+        "reasoning_extraction": "reasoning extraction policy",
+        "general_harms": "general harms policy",
+    }
+    _SCHEMA_FAILED_NOTE = (
+        "\n\n⚠️ Claude could not finish this answer in the required format "
+        "(schema_enforcement_failed), so it was discarded. Please try again."
+    )
+    # Organization switches for URLs: the first also covers the web_fetch tool.
+    _URL_BLOCKED_CODES = ("organization_url_fetch_disabled", "organization_media_urls_disabled")
+    _URL_BLOCKED_MESSAGE = (
+        "Image and document URLs are blocked for this Anthropic organization. "
+        "Upload the file to the chat instead of linking it."
+    )
+
+    @classmethod
+    def _refusal_message(cls, stop_details: Any) -> str:
+        """The note for stop_reason "refusal", with the policy and Anthropic's explanation."""
+        category = getattr(stop_details, "category", None)
+        explanation = getattr(stop_details, "explanation", None)
+        logger.info(f"🚫 Refusal: category={category!r} explanation={len(explanation or '')}c")
+        message = f"⚠️ Request declined by Claude ({cls._REFUSAL_LABELS.get(category, 'content policy')})."
+        return f"{message}\n\n_{explanation}_" if explanation else message
+
+    @staticmethod
+    def _without_thinking(messages: list) -> list:
+        """The messages without thinking blocks; one that held nothing else is dropped."""
+        kept = []
+        for message in messages:
+            content = message.get("content")
+            if isinstance(content, list):
+                content = [b for b in content if b.get("type") not in ("thinking", "redacted_thinking")]
+                if not content:
+                    continue
+                message = {**message, "content": content}
+            kept.append(message)
+        return kept
 
     def _handle_message_start_usage(
         self,
@@ -10056,6 +11093,11 @@ class Pipe:
         public["completion_tokens"] = total_usage.get("_ctx_output", 0)
         return public
 
+    @staticmethod
+    async def _wait_before_retry(attempt: int) -> None:
+        """About 1, 2, 4, 8 s, then 10 s; the random part keeps parallel chats from retrying together."""
+        await asyncio.sleep(min(2 ** (attempt - 1), 10) * random.uniform(0.8, 1.2))
+
     async def _handle_stream_exception(
         self,
         exc: Exception,
@@ -10080,6 +11122,10 @@ class Pipe:
             UnprocessableEntityError: f"\n\nError: Unprocessable entity. Reason: {getattr(exc, 'message', str(exc))}",
         }
 
+        if getattr(exc, "error_code", None) in self._URL_BLOCKED_CODES:
+            await self.handle_errors(exc, request_ctx.event_emitter)
+            return (False, retry_attempts, f"\n\nError: {self._URL_BLOCKED_MESSAGE}")
+
         for error_type, suffix in non_retry_map.items():
             if isinstance(exc, error_type):
                 await self.handle_errors(exc, request_ctx.event_emitter)
@@ -10096,6 +11142,7 @@ class Pipe:
                 retry_attempts += 1
                 if retry_attempts <= max_retries:
                     await status.activity(f"{status_label} ({retry_attempts}/{max_retries})")
+                    await self._wait_before_retry(retry_attempts)
                     return (True, retry_attempts, "")
 
                 await self.handle_errors(exc, request_ctx.event_emitter)
@@ -10121,6 +11168,7 @@ class Pipe:
                 await status.activity(
                     f"⏳ API overloaded (streaming), retrying... ({retry_attempts}/{max_retries})"
                 )
+                await self._wait_before_retry(retry_attempts)
                 return (True, retry_attempts, "")
 
             await self.handle_errors(exc, request_ctx.event_emitter)
@@ -10188,6 +11236,8 @@ class Pipe:
             elif sdk_stop == "pause_turn":
                 has_pending_tool_calls = True
                 await status.activity("⏳ Long-running turn paused, continuing...")
+            elif sdk_stop == "compaction":
+                has_pending_tool_calls = True
             elif sdk_stop in (
                 "max_tokens",
                 "refusal",
@@ -10208,21 +11258,20 @@ class Pipe:
                     await request_ctx.note("\n\n⚠️ Context window exceeded.")
                 elif sdk_stop == "refusal":
                     _stop_details = getattr(sdk_final_message, "stop_details", None)
-                    _category = getattr(_stop_details, "category", None) if _stop_details else None
-                    _explanation = getattr(_stop_details, "explanation", None) if _stop_details else None
-                    _REFUSAL_LABELS = {
-                        "cyber": "cybersecurity policy",
-                        "bio": "biological safety policy",
-                        "reasoning_extraction": "reasoning extraction policy",
-                    }
-                    _cat_label = _REFUSAL_LABELS.get(_category, "content policy") if _category else "content policy"
-                    _ref_msg = f"\u26a0\ufe0f Request declined by Claude ({_cat_label})."
-                    if _explanation:
-                        _ref_msg += f"\n\n_{_explanation}_"
+                    _ref_msg = self._refusal_message(_stop_details)
                     if request_ctx.items is not None:
                         await request_ctx.note("\n\n" + _ref_msg)
                     else:
                         await request_ctx.emit_block(_ref_msg)
+            else:
+                # Any other reason ends the turn too; only a missing one is a
+                # truncated stream that the main loop sends again.
+                conversation_ended = True
+                request_ctx.state.tool_use.cancel_running()
+                if sdk_stop == "schema_enforcement_failed":
+                    await request_ctx.note(self._SCHEMA_FAILED_NOTE)
+                else:
+                    logger.warning(f"Unknown stop_reason '{sdk_stop}', ending the turn")
         elif not sdk_content:
             logger.warning(
                 f"⚠️ Empty API response (no stop_reason, no content). "
@@ -10266,7 +11315,10 @@ class Pipe:
     ):
         """Map an exception to a user-facing message and emit error/status events."""
         # Determine specific error message based on exception type
-        if isinstance(exception, RateLimitError):
+        if getattr(exception, "error_code", None) in self._URL_BLOCKED_CODES:
+            error_msg = str(exception)
+            user_msg = f"🌐 {self._URL_BLOCKED_MESSAGE}"
+        elif isinstance(exception, RateLimitError):
             error_msg = "Rate limit exceeded. Please wait before making more requests."
             user_msg = "⚠️ Rate limit reached. Please try again in a moment."
         elif isinstance(exception, AuthenticationError):
@@ -10467,7 +11519,7 @@ class Pipe:
             block_dict = self._api_block(block)
             if block_dict is not None:
                 blocks.append(block_dict)
-        return blocks
+        return open_calls_last(blocks)
 
     def _api_block(self, block) -> Optional[dict]:
         """One SDK content block as the API takes it back, or None for meta-events.
@@ -10536,6 +11588,9 @@ class Pipe:
             __request__=__request__, __event_call__=__event_call__,
         )
         self._start_legacy_migration(str(body.get("model") or ""))
+        args["__owui_model__"] = body.get("model")
+        await self._ensure_model_capabilities()
+        body = args["body"] = await self._resolve_newest_model(body)
         if not self._streams_items(body, __event_emitter__, __metadata__, __task__, __request__):
             logger.debug("pipe(): text mode")
             return await self._pipe_run(**args)
@@ -10566,6 +11621,60 @@ class Pipe:
             and not internal
             and not _owui_version_below((0, 12, 2))
         )
+
+    @staticmethod
+    def _tool_limit_note(used: int, limit: int) -> str:
+        """What Claude is told in a tool result when few tool calls are left, else ""."""
+        remaining = limit - used
+        if remaining == 1:
+            return (
+                f"[Tool call limit: {used}/{limit} used, 1 left. The turn ends after the next tool call. "
+                "Answer in text now instead of calling more tools, and suggest that the user continues if needed.]"
+            )
+        if 1 < remaining <= 5:
+            return f"[Tool call limit: {used}/{limit} used, {remaining} left. Plan the remaining tool calls carefully.]"
+        return ""
+
+    @staticmethod
+    async def _unfold_message_start(stream: Any):
+        """The stream's events, with blocks that came inside message_start as events of their own.
+
+        When a running code execution script makes its next tool call, the API
+        sends that tool_use complete in message_start, with the stop reason
+        set and without any content_block event.
+        """
+        pending_stop = None
+        async for event in stream:
+            event_type = getattr(event, "type", None)
+            if event_type == "message_stop" and pending_stop:
+                yield pending_stop
+                pending_stop = None
+            yield event
+            if event_type == "message_delta" and getattr(getattr(event, "delta", None), "stop_reason", None):
+                pending_stop = None
+            if event_type != "message_start":
+                continue
+            message = getattr(event, "message", None)
+            blocks = list(getattr(message, "content", None) or [])
+            for index, block in enumerate(blocks):
+                yield SimpleNamespace(type="content_block_start", index=index, content_block=block)
+                block_type = getattr(block, "type", None)
+                delta = None
+                if block_type == "text":
+                    delta = SimpleNamespace(type="text_delta", text=block.text)
+                elif block_type == "thinking":
+                    delta = SimpleNamespace(type="thinking_delta", thinking=block.thinking)
+                elif block_type == "server_tool_use":
+                    delta = SimpleNamespace(type="input_json_delta", partial_json=json.dumps(getattr(block, "input", None) or {}))
+                if delta is not None:  # a tool_use start already carries its input
+                    yield SimpleNamespace(type="content_block_delta", index=index, delta=delta)
+                yield SimpleNamespace(type="content_block_stop", index=index, content_block=block)
+            if blocks and getattr(message, "stop_reason", None):
+                pending_stop = SimpleNamespace(type="message_delta", usage=None, delta=SimpleNamespace(
+                    stop_reason=message.stop_reason, container=getattr(message, "container", None),
+                    stop_details=getattr(message, "stop_details", None)))
+        if pending_stop:
+            yield pending_stop
 
     async def _item_events(self, items: Any, run: Any):
         """Yield the item events while the pipe runs; stopping the stream cancels the run."""
@@ -10611,10 +11720,15 @@ class Pipe:
         __request__: Optional[Any] = None,
         __event_call__: Optional[Callable[[Dict[str, Any]], Awaitable[Any]]] = None,
         __items__: Any = None,
+        __owui_model__: Optional[str] = None,
     ):
         """
         OpenWebUI Claude streaming pipe with integrated streaming logic.
+
+        ``__owui_model__`` is the id OpenWebUI knows; it differs from
+        ``body["model"]`` when a "newest" entry was resolved.
         """
+        __owui_model__ = __owui_model__ or body.get("model")
         # =========================================================================
         # PHASE 1: RESPONSE ACCUMULATION STATE
         # =========================================================================
@@ -10721,41 +11835,9 @@ class Pipe:
             if inspect.isawaitable(__tools__):
                 __tools__ = await __tools__
 
-            # STEP 2.5: Get builtin tools from OpenWebUI (for tools from body.tools)
+            # STEP 2.5: OpenWebUI's builtin tools arrive in __tools__, already
+            # narrowed to what the admin allows for the model.
             builtin_tools = {}
-            if BUILTIN_TOOLS_AVAILABLE and __request__:
-                try:
-                    # Determine if memory feature is enabled
-                    memory_enabled = (
-                        __user__.get("settings", {}).get("ui", {}).get("memory", False)
-                        if __user__
-                        else False
-                    )
-                    # Skill tools come from OpenWebUI in __tools__ when the
-                    # model's Builtin Tools > Skills switch allows them.
-                    builtin_tools = get_builtin_tools(
-                        __request__,
-                        {
-                            "__user__": __user__,
-                            "__event_emitter__": __event_emitter__,
-                            "__chat_id__": (
-                                __metadata__.get("chat_id") if __metadata__ else None
-                            ),
-                            "__message_id__": (
-                                __metadata__.get("message_id") if __metadata__ else None
-                            ),
-                        },
-                        features={"memory": memory_enabled},
-                        model={"info": {"meta": {"builtinTools": {"skills": False}}}},
-                    )
-                    if inspect.isawaitable(builtin_tools):
-                        builtin_tools = await builtin_tools
-                    logger.debug(
-                        f"Loaded {len(builtin_tools)} builtin tools: {list(builtin_tools.keys())}"
-                    )
-                except Exception as e:
-                    logger.warning(f"Could not load builtin tools: {e}")
-                    builtin_tools = {}
 
             # Merge external tools from metadata (Open Terminal, external tool servers)
             # These have callables for execution but are not in __tools__ or builtin_tools
@@ -10774,7 +11856,7 @@ class Pipe:
             # prompt-based mode there, which bypasses this pipe's tool loop. From
             # 0.10 on unset means native, and an explicit "legacy" is the admin's call.
             if __tools__ and MODELS_AVAILABLE and _owui_version_below((0, 10, 0)):
-                openwebui_model_id = (__metadata__ or {}).get("model_id") or body.get("model")
+                openwebui_model_id = (__metadata__ or {}).get("model_id") or __owui_model__
                 try:
                     model = Models.get_model_by_id(openwebui_model_id) if openwebui_model_id else None
                     if inspect.isawaitable(model):  # sync before OpenWebUI 0.9
@@ -10935,12 +12017,35 @@ class Pipe:
             message_thread = MessageThread()
             if not getattr(self.valves, "ENABLE_MESSAGE_THREADS", False):
                 message_thread.disable()
+
+            # What the turn holds when an API attempt starts; discard_attempt
+            # goes back to it, so earlier tool-loop iterations keep their text.
+            attempt_text = ""
+            attempt_passthrough = 0
+
+            async def discard_attempt() -> None:
+                """Undo everything the current API attempt streamed, before it is sent again."""
+                nonlocal has_pending_tool_calls, tool_calls, sdk_final_message
+                if final_text() != attempt_text:
+                    await emit_message_replace(attempt_text)
+                final_message[:] = [attempt_text] if attempt_text else []
+                text_state.reset_for_retry()
+                request_ctx.state.thinking.reset_for_retry()
+                server_tool_state.reset_for_retry()
+                tool_use_state.reset_for_retry(attempt_passthrough)
+                request_ctx.state.reset_current_block()
+                has_pending_tool_calls, tool_calls, sdk_final_message = False, [], None
+                if request_ctx.items is not None:
+                    request_ctx.items.rollback()
+
             while (
                 current_function_calls < max_function_calls
                 and not conversation_ended
                 and retry_attempts <= self.valves.MAX_RETRIES
             ):
                 tool_loop_iteration += 1
+                attempt_text = final_text()
+                attempt_passthrough = len(tool_use_state.passthrough_calls)
                 # Reset per-iteration state
                 stream_output_tokens = 0
                 stream_web_search_requests = 0
@@ -10999,7 +12104,7 @@ class Pipe:
                     async with _stream_client.beta.messages.stream(
                         **_request
                     ) as stream:
-                        async for event in stream:
+                        async for event in self._unfold_message_start(stream):
                             event_type = getattr(event, "type", None)
                             stream_event_counts[event_type] = stream_event_counts.get(event_type, 0) + 1
                             logger.debug(f"Received stream event: {event_type} | counts: {stream_event_counts}")
@@ -11125,10 +12230,13 @@ class Pipe:
                                     delta_container_id = getattr(code_execution_container_id, "id", None) if hasattr(code_execution_container_id, "id") else (code_execution_container_id.get("id") if isinstance(code_execution_container_id, dict) else str(code_execution_container_id))
                                     if delta_container_id:
                                         current_container_id = payload_for_stream.get("container")
-                                        if current_container_id != delta_container_id:
+                                        if isinstance(current_container_id, dict):  # with skills
+                                            current_container_id = current_container_id.get("id")
+                                        _marker_value = self._container_marker_value(__user__, delta_container_id)
+                                        if current_container_id != delta_container_id and _marker_value:
                                             _container_marker = self._create_metadata_marker(
                                                 "container_id",
-                                                delta_container_id,
+                                                _marker_value,
                                                 messagenum=len(
                                                     payload_for_stream.get("messages", [])
                                                 ),
@@ -11210,16 +12318,12 @@ class Pipe:
                                                 if isinstance(tool_result, OwuiToolBatch):
                                                     batch_shown = []
                                                     for entry in tool_result:
-                                                        text, files, embeds = entry["output"], [], []
-                                                        if PROCESS_TOOL_RESULT_AVAILABLE and __request__:
-                                                            try:
-                                                                text, files, embeds = await process_tool_result(
-                                                                    __request__, entry["tool_name"], entry["output"],
-                                                                    "pipe", metadata=__metadata__, user=__user__,
-                                                                )
-                                                            except Exception as e:
-                                                                logger.warning(f"process_tool_result failed for '{entry['tool_name']}': {e}")
-                                                        tool_result_images.extend(self._tool_result_file_images(files, __user__))
+                                                        text, files, embeds, images = await self._finish_tool_result(
+                                                            __request__, __metadata__, __user__, __event_emitter__,
+                                                            (entry["tool_name"], entry["arguments"], entry["tool"]),
+                                                            entry["output"],
+                                                        )
+                                                        tool_result_images.extend(images)
                                                         if not isinstance(text, str):
                                                             try:
                                                                 text = json.dumps(text, ensure_ascii=False)
@@ -11234,21 +12338,17 @@ class Pipe:
                                                     tool_result = tool_result.combined([s["text"] for s in batch_shown])
                                                     tool_result_files = [f for s in batch_shown for f in s["files"]]
                                                     tool_result_embeds = [e for s in batch_shown for e in s["embeds"]]
-                                                elif PROCESS_TOOL_RESULT_AVAILABLE and __request__:
-                                                    try:
-                                                        tool_result, tool_result_files, tool_result_embeds = (
-                                                            await process_tool_result(
-                                                                __request__,
-                                                                tool_name,
-                                                                tool_result,
-                                                                "pipe",
-                                                                metadata=__metadata__,
-                                                                user=__user__,
-                                                            )
-                                                        )
-                                                    except Exception as e:
-                                                        logger.warning(f"process_tool_result failed for '{tool_name}': {e}")
-                                                    tool_result_images = self._tool_result_file_images(tool_result_files, __user__)
+                                                else:
+                                                    (
+                                                        tool_result,
+                                                        tool_result_files,
+                                                        tool_result_embeds,
+                                                        tool_result_images,
+                                                    ) = await self._finish_tool_result(
+                                                        __request__, __metadata__, __user__, __event_emitter__,
+                                                        tool_call_data.get("resolved") or (tool_name, tool_input, None),
+                                                        tool_result,
+                                                    )
 
                                                 # Emit files event if tool produced files
                                                 if tool_result_files and __event_emitter__:
@@ -11285,6 +12385,21 @@ class Pipe:
                                                         result_str = str(tool_result)
                                                 # Same bytes the next turn replays from the stored block.
                                                 result_str = self._canonical_tool_result_text(result_str)
+                                                shown_result = result_str
+                                                # The note on the remaining calls is part of the iteration's
+                                                # last result, so every later request replays it unchanged. As
+                                                # a message of its own it would be gone on the next request
+                                                # (changed prefix), and next to an open server tool call the
+                                                # API accepts nothing but tool_result blocks.
+                                                if (
+                                                    completed_results == len(tool_use_state.running_tasks)
+                                                    and tool_use_id not in tool_use_state.programmatic_ids
+                                                ):
+                                                    limit_note = self._tool_limit_note(
+                                                        current_function_calls + completed_results, max_function_calls
+                                                    )
+                                                    if limit_note:
+                                                        result_str = f"{result_str}\n\n{limit_note}" if result_str else limit_note
                                                 # Convert any embedded data:image;base64 URI (e.g. a
                                                 # read_file tool returning a PNG) into a real Anthropic
                                                 # image block instead of raw base64 TEXT, and apply the
@@ -11307,7 +12422,7 @@ class Pipe:
                                                     request_ctx.items.batch_result(tool_use_id, result_block, batch_shown)
                                                 elif request_ctx.items is not None:
                                                     request_ctx.items.tool_result(
-                                                        tool_use_id, result_block, result_str,
+                                                        tool_use_id, result_block, shown_result,
                                                         files=tool_result_files, embeds=tool_result_embeds,
                                                     )
 
@@ -11428,18 +12543,7 @@ class Pipe:
                                     # Available after the message_delta event updates it.
                                     _snap = getattr(stream, "current_message_snapshot", None)
                                     _stop_details = getattr(_snap, "stop_details", None) if _snap else None
-                                    _category = getattr(_stop_details, "category", None) if _stop_details else None
-                                    _explanation = getattr(_stop_details, "explanation", None) if _stop_details else None
-                                    _REFUSAL_LABELS = {
-                                        "cyber": "cybersecurity policy",
-                                        "bio": "biological safety policy",
-                                        "reasoning_extraction": "reasoning extraction policy",
-                                    }
-                                    _cat_label = _REFUSAL_LABELS.get(_category, "content policy") if _category else "content policy"
-                                    _ref_msg = f"\u26a0\ufe0f Request declined by Claude ({_cat_label})."
-                                    if _explanation:
-                                        _ref_msg += f"\n\n_{_explanation}_"
-                                    logger.info(f"\U0001f6ab Refusal: category={_category!r} explanation={len(_explanation or '')}c")
+                                    _ref_msg = self._refusal_message(_stop_details)
                                     if request_ctx.items is not None:
                                         await request_ctx.note(_ref_msg)
                                     else:
@@ -11463,6 +12567,17 @@ class Pipe:
                                     # Reuse tool loop mechanism to auto-continue.
                                     has_pending_tool_calls = True
                                     logger.info("Compaction stop_reason — will auto-continue")
+                                elif stop_reason == "schema_enforcement_failed":
+                                    # The API's advice: discard the answer, run none of its tool calls.
+                                    logger.warning("stop_reason schema_enforcement_failed: answer discarded")
+                                    await discard_attempt()
+                                    await request_ctx.note(self._SCHEMA_FAILED_NOTE)
+                                    conversation_ended = True
+                                elif stop_reason:
+                                    # Only a missing stop_reason is a truncated stream worth resending.
+                                    logger.warning(f"Unknown stop_reason '{stop_reason}', ending the turn")
+                                    tool_use_state.cancel_running()
+                                    conversation_ended = True
 
                             # ---------------------------------------------------------
                             # EVENT: message_stop
@@ -11716,46 +12831,17 @@ class Pipe:
                             # Hard limit reached - this shouldn't happen as we check above, but safety first
                             break
                         elif remaining == 1:
-                            # Only 1 call left - warn Claude this is the final chance
+                            # Only 1 call left (Claude reads it in the last tool result)
                             await status.activity(
                                 f"⚠️ Final tool call available ({current_function_calls}/{max_function_calls} used)"
                             )
                             await asyncio.sleep(0.05)
-
-                            # Add system message to warn Claude
-                            # Skip when programmatic tool calling is active - only tool_result blocks allowed
-                            if not self.valves.ENABLE_PROGRAMMATIC_TOOL_CALLING:
-                                payload_for_stream["messages"].append(
-                                    {
-                                        "role": "user",
-                                        "content": [
-                                            {
-                                                "type": "text",
-                                                "text": f"⚠️ SYSTEM WARNING: Tool call limit nearly reached ({current_function_calls}/{max_function_calls} used). You have 1 tool call remaining. After the next tool use, the conversation will be automatically terminated. Please provide a comprehensive text response instead of calling more tools, and suggest the user continue manually if needed.",
-                                            }
-                                        ],
-                                    }
-                                )
                         elif remaining <= 5:
-                            # Approaching limit - inform both user and Claude
+                            # Approaching limit
                             await status.activity(
                                 f"⚠️ {remaining} tool call(s) remaining ({current_function_calls}/{max_function_calls} used)"
                             )
                             await asyncio.sleep(0.05)
-
-                            # Notify Claude about remaining calls so it can plan accordingly
-                            if not self.valves.ENABLE_PROGRAMMATIC_TOOL_CALLING:
-                                payload_for_stream["messages"].append(
-                                    {
-                                        "role": "user",
-                                        "content": [
-                                            {
-                                                "type": "text",
-                                                "text": f"[SYSTEM: {remaining} tool call(s) remaining out of {max_function_calls}. Plan your remaining tool calls carefully.]",
-                                            }
-                                        ],
-                                    }
-                                )
 
                         has_pending_tool_calls = False
                         tool_calls = []
@@ -11788,6 +12874,9 @@ class Pipe:
                             )
                         has_pending_tool_calls = False
                         sdk_final_message = None
+                        # The forced web search ran before the pause; do not force another one.
+                        if (payload_for_stream.get("tool_choice") or {}).get("type") in ("tool", "any"):
+                            payload_for_stream.pop("tool_choice")
                         text_state.reset_for_iteration()
                         continue
 
@@ -11804,7 +12893,7 @@ class Pipe:
                                 [getattr(b, "type", "?") for b in getattr(sdk_final_message, "content", [])]
                                 if sdk_final_message else []
                             )
-                            # `final_message` is cleared below but the diagnostics
+                            # The attempt's text is dropped below but the diagnostics
                             # records are not — the retried call adds a second
                             # record for the same turn. Log both counts so a
                             # doubled diagnostics block can be attributed to the
@@ -11814,24 +12903,15 @@ class Pipe:
                                 f"SDK blocks: {sdk_block_types}. "
                                 f"iter={tool_loop_iteration} "
                                 f"diag_records={len(cache_diagnostics_records)} "
-                                f"discarding {len(final_text())} char(s) of accumulated text. "
+                                f"discarding {len(final_text()) - len(attempt_text)} char(s) of accumulated text. "
                                 f"Auto-retrying ({retry_attempts}/{self.valves.MAX_RETRIES})..."
                             )
                             await status.activity(
                                 f"⚠️ Stream abgebrochen, Retry ({retry_attempts}/{self.valves.MAX_RETRIES})..."
                             )
-                            # Reset streaming state for retry — clear any partial content
-                            # from this truncated iteration so we get a clean response
-                            final_message.clear()
-                            sdk_final_message = None
-                            text_state.reset_for_retry()
-                            request_ctx.state.thinking.reset_for_retry()
-                            server_tool_state.reset_for_retry()
-                            request_ctx.state.reset_current_block()
                             # payload_for_stream stays unchanged → same messages, same tools
                             # Cache from previous messages is preserved server-side
-                            if request_ctx.items is not None:
-                                request_ctx.items.rollback()
+                            await discard_attempt()
                             continue
                         else:
                             logger.error(
@@ -11863,42 +12943,53 @@ class Pipe:
                     if message_thread.threaded and isinstance(e, (BadRequestError, NotFoundError)):
                         logger.warning(f"[THREAD] threaded request rejected, sending the full conversation: {e}")
                         message_thread.disable()
-                        if request_ctx.items is not None:
-                            request_ctx.items.rollback()
+                        await discard_attempt()
                         continue
-                    # Opus 5.5 binds replayed thinking blocks to the prefix they
-                    # were produced with. OpenWebUI edits that prefix (tool
-                    # toggles, system prompt), and accounts created after
-                    # 2026-08-31 get a 400 for it. Retry once with drop_block:
-                    # the stale reasoning is lost, the turn goes through. Not sent
-                    # up front because on older accounts it would opt in to the
-                    # check and drop reasoning the model could otherwise read.
+                    # Replayed thinking blocks are bound to the prefix they were
+                    # produced with, and OpenWebUI edits that prefix (tool toggles,
+                    # system prompt). Models with prefix_check_enforced carry
+                    # drop_block from the start; the others can answer with a 400
+                    # (accounts created after 2026-08-31). Retry once: the stale
+                    # reasoning is lost, the turn goes through. With thinking off
+                    # block_binding is a 400 itself, so the blocks come out here.
                     # ponytail: retried per turn, not remembered per chat; one
                     # fast unbilled 400 per affected turn.
-                    _thinking_cfg = payload_for_stream.get("thinking")
-                    if (
-                        isinstance(e, BadRequestError)
-                        and "bound to a different conversation" in str(e)
-                        and isinstance(_thinking_cfg, dict)
-                        and "block_binding" not in _thinking_cfg
-                        # between_tools accepts no other thinking field
-                        and _thinking_cfg.get("type") != "between_tools"
-                    ):
-                        logger.warning(
-                            "[THINKING-BINDING] prompt prefix changed since earlier thinking "
-                            "blocks were produced; retrying with prefix_mismatch_behavior=drop_block"
-                        )
-                        payload_for_stream["thinking"] = {
-                            **_thinking_cfg,
-                            "block_binding": {"prefix_mismatch_behavior": "drop_block"},
-                        }
-                        _betas = list(payload_for_stream.get("betas") or [])
-                        if "thinking-binding-controls-2026-08-01" not in _betas:
-                            _betas.append("thinking-binding-controls-2026-08-01")
-                        payload_for_stream["betas"] = _betas
-                        if request_ctx.items is not None:
-                            request_ctx.items.rollback()
-                        continue
+                    if isinstance(e, BadRequestError) and "bound to a different conversation" in str(e):
+                        _thinking_cfg = payload_for_stream.get("thinking")
+                        # No field sent, but the model thought: adaptive is its default.
+                        if _thinking_cfg is None and self.get_model_info(payload_for_stream["model"]).get(
+                            "supports_adaptive_thinking"
+                        ):
+                            _thinking_cfg = {"type": "adaptive"}
+                        if (_thinking_cfg or {}).get("type") in ("adaptive", "enabled"):
+                            if "block_binding" not in _thinking_cfg:
+                                logger.warning(
+                                    "[THINKING-BINDING] prompt prefix changed since earlier thinking "
+                                    "blocks were produced; retrying with prefix_mismatch_behavior=drop_block"
+                                )
+                                payload_for_stream["thinking"] = {
+                                    **_thinking_cfg,
+                                    "block_binding": {"prefix_mismatch_behavior": "drop_block"},
+                                }
+                                _betas = list(payload_for_stream.get("betas") or [])
+                                if "thinking-binding-controls-2026-08-01" not in _betas:
+                                    _betas.append("thinking-binding-controls-2026-08-01")
+                                payload_for_stream["betas"] = _betas
+                                await discard_attempt()
+                                continue
+                        else:
+                            _messages = payload_for_stream["messages"]
+                            _history = self._without_thinking(_messages[:items_base])
+                            _kept = _history + self._without_thinking(_messages[items_base:])
+                            if _kept != _messages:
+                                logger.warning(
+                                    "[THINKING-BINDING] prompt prefix changed and thinking is off; "
+                                    "retrying without the replayed thinking blocks"
+                                )
+                                payload_for_stream["messages"] = _kept
+                                items_base = len(_history)
+                                await discard_attempt()
+                                continue
                     # An org admin can switch web fetch off in the Claude Console;
                     # every request that still carries the tool then 400s ("web
                     # fetch is not enabled"). Drop the tool and answer without it.
@@ -11908,8 +12999,10 @@ class Pipe:
                     _tools = payload_for_stream.get("tools") or []
                     if (
                         isinstance(e, BadRequestError)
-                        and "not enabled" in _err
-                        and ("web fetch" in _err or "web_fetch" in _err)
+                        and (
+                            getattr(e, "error_code", None) == "organization_url_fetch_disabled"
+                            or ("not enabled" in _err and ("web fetch" in _err or "web_fetch" in _err))
+                        )
                         and any(t.get("name") == "web_fetch" for t in _tools)
                     ):
                         logger.warning(f"[WEB-FETCH] disabled for this organization, retrying without it: {e}")
@@ -11918,12 +13011,12 @@ class Pipe:
                             payload_for_stream.pop("tools")
                             payload_for_stream.pop("tool_choice", None)
                         await status.notification(
-                            "Web fetch is turned off for this Anthropic organization - "
-                            "answering without it. Turn off the WEB_FETCH valve to skip this retry.",
+                            "Fetching URLs is turned off for this Anthropic organization - answering "
+                            "without web fetch. An organization admin can allow it in the Claude Console; "
+                            "with the WEB_FETCH valve off the pipe no longer asks for it.",
                             type="warning",
                         )
-                        if request_ctx.items is not None:
-                            request_ctx.items.rollback()
+                        await discard_attempt()
                         continue
                     # Fast mode rate-limited (or not enabled for the org, limit 0):
                     # retry at standard speed as the fast-mode docs recommend. The
@@ -11941,8 +13034,7 @@ class Pipe:
                             "falling back to standard speed.",
                             type="warning",
                         )
-                        if request_ctx.items is not None:
-                            request_ctx.items.rollback()
+                        await discard_attempt()
                         continue
                     # Finalize any open live code_exec block before handling error, so it
                     # does not stay stuck mid-render behind the error message.
@@ -11954,8 +13046,7 @@ class Pipe:
                         request_ctx=request_ctx,
                     )
                     if should_retry:
-                        if request_ctx.items is not None:
-                            request_ctx.items.rollback()
+                        await discard_attempt()
                         continue
                     if response_suffix:
                         if request_ctx.items is not None:
@@ -12006,6 +13097,8 @@ class Pipe:
         # ---------------------------------------------------------
 
         final_status = "✅ Response Complete"
+        if total_usage and __owui_model__ != body.get("model"):
+            total_usage["model"] = body["model"].split("/")[-1]  # what a "newest" entry ran
         # ============ Cost Estimate ============
         # Stored as public keys so they travel with the usage dict: OpenWebUI
         # renders every key of `message.usage` in the message info tooltip and
@@ -12282,7 +13375,7 @@ class Pipe:
                 "id": f"chatcmpl-{run_id}",
                 "object": "chat.completion",
                 "created": int(time.time()),
-                "model": body.get("model", ""),
+                "model": __owui_model__ or "",
                 "choices": [
                     {
                         "index": 0,

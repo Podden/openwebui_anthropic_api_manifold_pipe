@@ -7,6 +7,48 @@ logger = logging.getLogger(__name__)
 
 
 class PipeStreamRuntimeSupportMethods:
+    _REFUSAL_LABELS = {
+        "cyber": "cybersecurity policy",
+        "cryptanalysis": "cryptanalysis policy",
+        "bio": "biological safety policy",
+        "frontier_llm": "frontier AI development policy",
+        "reasoning_extraction": "reasoning extraction policy",
+        "general_harms": "general harms policy",
+    }
+    _SCHEMA_FAILED_NOTE = (
+        "\n\n⚠️ Claude could not finish this answer in the required format "
+        "(schema_enforcement_failed), so it was discarded. Please try again."
+    )
+    # Organization switches for URLs: the first also covers the web_fetch tool.
+    _URL_BLOCKED_CODES = ("organization_url_fetch_disabled", "organization_media_urls_disabled")
+    _URL_BLOCKED_MESSAGE = (
+        "Image and document URLs are blocked for this Anthropic organization. "
+        "Upload the file to the chat instead of linking it."
+    )
+
+    @classmethod
+    def _refusal_message(cls, stop_details: Any) -> str:
+        """The note for stop_reason "refusal", with the policy and Anthropic's explanation."""
+        category = getattr(stop_details, "category", None)
+        explanation = getattr(stop_details, "explanation", None)
+        logger.info(f"🚫 Refusal: category={category!r} explanation={len(explanation or '')}c")
+        message = f"⚠️ Request declined by Claude ({cls._REFUSAL_LABELS.get(category, 'content policy')})."
+        return f"{message}\n\n_{explanation}_" if explanation else message
+
+    @staticmethod
+    def _without_thinking(messages: list) -> list:
+        """The messages without thinking blocks; one that held nothing else is dropped."""
+        kept = []
+        for message in messages:
+            content = message.get("content")
+            if isinstance(content, list):
+                content = [b for b in content if b.get("type") not in ("thinking", "redacted_thinking")]
+                if not content:
+                    continue
+                message = {**message, "content": content}
+            kept.append(message)
+        return kept
+
     def _handle_message_start_usage(
         self,
         event: Any,
@@ -158,6 +200,11 @@ class PipeStreamRuntimeSupportMethods:
         public["completion_tokens"] = total_usage.get("_ctx_output", 0)
         return public
 
+    @staticmethod
+    async def _wait_before_retry(attempt: int) -> None:
+        """About 1, 2, 4, 8 s, then 10 s; the random part keeps parallel chats from retrying together."""
+        await asyncio.sleep(min(2 ** (attempt - 1), 10) * random.uniform(0.8, 1.2))
+
     async def _handle_stream_exception(
         self,
         exc: Exception,
@@ -182,6 +229,10 @@ class PipeStreamRuntimeSupportMethods:
             UnprocessableEntityError: f"\n\nError: Unprocessable entity. Reason: {getattr(exc, 'message', str(exc))}",
         }
 
+        if getattr(exc, "error_code", None) in self._URL_BLOCKED_CODES:
+            await self.handle_errors(exc, request_ctx.event_emitter)
+            return (False, retry_attempts, f"\n\nError: {self._URL_BLOCKED_MESSAGE}")
+
         for error_type, suffix in non_retry_map.items():
             if isinstance(exc, error_type):
                 await self.handle_errors(exc, request_ctx.event_emitter)
@@ -198,6 +249,7 @@ class PipeStreamRuntimeSupportMethods:
                 retry_attempts += 1
                 if retry_attempts <= max_retries:
                     await status.activity(f"{status_label} ({retry_attempts}/{max_retries})")
+                    await self._wait_before_retry(retry_attempts)
                     return (True, retry_attempts, "")
 
                 await self.handle_errors(exc, request_ctx.event_emitter)
@@ -223,6 +275,7 @@ class PipeStreamRuntimeSupportMethods:
                 await status.activity(
                     f"⏳ API overloaded (streaming), retrying... ({retry_attempts}/{max_retries})"
                 )
+                await self._wait_before_retry(retry_attempts)
                 return (True, retry_attempts, "")
 
             await self.handle_errors(exc, request_ctx.event_emitter)
@@ -290,6 +343,8 @@ class PipeStreamRuntimeSupportMethods:
             elif sdk_stop == "pause_turn":
                 has_pending_tool_calls = True
                 await status.activity("⏳ Long-running turn paused, continuing...")
+            elif sdk_stop == "compaction":
+                has_pending_tool_calls = True
             elif sdk_stop in (
                 "max_tokens",
                 "refusal",
@@ -310,21 +365,20 @@ class PipeStreamRuntimeSupportMethods:
                     await request_ctx.note("\n\n⚠️ Context window exceeded.")
                 elif sdk_stop == "refusal":
                     _stop_details = getattr(sdk_final_message, "stop_details", None)
-                    _category = getattr(_stop_details, "category", None) if _stop_details else None
-                    _explanation = getattr(_stop_details, "explanation", None) if _stop_details else None
-                    _REFUSAL_LABELS = {
-                        "cyber": "cybersecurity policy",
-                        "bio": "biological safety policy",
-                        "reasoning_extraction": "reasoning extraction policy",
-                    }
-                    _cat_label = _REFUSAL_LABELS.get(_category, "content policy") if _category else "content policy"
-                    _ref_msg = f"\u26a0\ufe0f Request declined by Claude ({_cat_label})."
-                    if _explanation:
-                        _ref_msg += f"\n\n_{_explanation}_"
+                    _ref_msg = self._refusal_message(_stop_details)
                     if request_ctx.items is not None:
                         await request_ctx.note("\n\n" + _ref_msg)
                     else:
                         await request_ctx.emit_block(_ref_msg)
+            else:
+                # Any other reason ends the turn too; only a missing one is a
+                # truncated stream that the main loop sends again.
+                conversation_ended = True
+                request_ctx.state.tool_use.cancel_running()
+                if sdk_stop == "schema_enforcement_failed":
+                    await request_ctx.note(self._SCHEMA_FAILED_NOTE)
+                else:
+                    logger.warning(f"Unknown stop_reason '{sdk_stop}', ending the turn")
         elif not sdk_content:
             logger.warning(
                 f"⚠️ Empty API response (no stop_reason, no content). "
@@ -368,7 +422,10 @@ class PipeStreamRuntimeSupportMethods:
     ):
         """Map an exception to a user-facing message and emit error/status events."""
         # Determine specific error message based on exception type
-        if isinstance(exception, RateLimitError):
+        if getattr(exception, "error_code", None) in self._URL_BLOCKED_CODES:
+            error_msg = str(exception)
+            user_msg = f"🌐 {self._URL_BLOCKED_MESSAGE}"
+        elif isinstance(exception, RateLimitError):
             error_msg = "Rate limit exceeded. Please wait before making more requests."
             user_msg = "⚠️ Rate limit reached. Please try again in a moment."
         elif isinstance(exception, AuthenticationError):
@@ -569,7 +626,7 @@ class PipeStreamRuntimeSupportMethods:
             block_dict = self._api_block(block)
             if block_dict is not None:
                 blocks.append(block_dict)
-        return blocks
+        return open_calls_last(blocks)
 
     def _api_block(self, block) -> Optional[dict]:
         """One SDK content block as the API takes it back, or None for meta-events.

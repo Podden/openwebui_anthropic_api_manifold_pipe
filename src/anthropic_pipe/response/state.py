@@ -43,6 +43,7 @@ class ThinkingState:
 
     def reset_for_retry(self) -> None:
         """Drop partial reasoning from a truncated stream before retrying it."""
+        self.is_active = False
         self.message = ""
         self.signature = ""
         self.start_time = None
@@ -86,6 +87,22 @@ class ToolUseState:
         self.programmatic_ids = set()
         # `passthrough_calls` deliberately survives: it is the turn's result,
         # not per-iteration bookkeeping, and is read after the loop ends.
+
+    def cancel_running(self) -> None:
+        """Stop dispatched tools whose result nobody will read any more."""
+        for task in self.running_tasks:
+            if not task.done():
+                task.cancel()
+
+    def reset_for_retry(self, passthrough_mark: int = 0) -> None:
+        """Drop a failed attempt's calls; the first ``passthrough_mark`` passthrough calls are older."""
+        self.cancel_running()
+        self.reset_for_iteration()
+        self.tools_buffer = ""
+        self.input_buffer = ""
+        del self.passthrough_calls[passthrough_mark:]
+        if not self.passthrough_calls:
+            self.text_before_passthrough = None
 
 
 @dataclass

@@ -10,8 +10,8 @@ previously gated on the valve alone, so a per-message toggle set
 to honour it.
 
 Runs without OpenWebUI and without network access: ``create_request_payload``
-is exercised directly, with a minimal fake ``pipe``/``__user__``/body that
-walks the function down to the beta-header assembly without raising.
+of the built ``anthropic_pipe.py`` is called with the real ``Pipe`` and its default
+valves; only the model's fast-mode capabilities are faked.
 
 Usage:
     python helpers/test_fast_mode_header.py
@@ -19,103 +19,15 @@ Usage:
 from __future__ import annotations
 
 import asyncio
-import importlib.util
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
-MODULE_PATH = (
-    Path(__file__).resolve().parents[1] / "src" / "anthropic_pipe" / "request" / "payload.py"
-)
-
-
-def _load_module():
-    spec = importlib.util.spec_from_file_location("_payload", MODULE_PATH)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules["_payload"] = module
-    spec.loader.exec_module(module)
-    # The compiled artifact resolves this from module scope. Our fake calls
-    # never actually reach the branch that reads it (no __files__ passed),
-    # but set it defensively so the name always exists.
-    module.FILES_AVAILABLE = False
-    # Like the compiled artifact, payload.py resolves StatusEmitter from module scope.
-    status_path = MODULE_PATH.parents[1] / "response" / "status_events.py"
-    status_spec = importlib.util.spec_from_file_location("_status_events", status_path)
-    status_module = importlib.util.module_from_spec(status_spec)
-    status_spec.loader.exec_module(status_module)
-    module.StatusEmitter = status_module.StatusEmitter
-    return module
-
-
-class FakeValves:
-    """Admin-level valves touched by create_request_payload before the
-    beta-header assembly."""
-
-    def __init__(self, **kwargs):
-        self.DATA_RESIDENCY = "global"
-        self.ENABLE_FAST_MODE = False
-        self.CACHE_CONTROL = "cache disabled"
-        self.ENABLE_PROGRAMMATIC_TOOL_CALLING = False
-        self.ENABLE_INTERLEAVED_THINKING = False
-        self.WEB_FETCH = False
-        self.ANTHROPIC_API_KEY = "sk-admin-key"
-        self.REFUSAL_FALLBACK = "off"
-        self.ENABLE_CACHE_DIAGNOSTICS = False
-        self.__dict__.update(kwargs)
-
-
-class FakeUserValves:
-    """Per-user valves touched by create_request_payload before the
-    beta-header assembly."""
-
-    def __init__(self, **kwargs):
-        self.ENABLE_THINKING = False
-        self.SKILLS: List[str] = []
-        self.USE_FILES_API = False
-        self.USE_PDF_NATIVE_UPLOAD = False
-        self.ENABLE_TOOL_SEARCH = False
-        self.ENABLE_ADVISOR_TOOL = False
-        self.CONTEXT_EDITING_STRATEGY = "none"
-        self.ENABLE_COMPACTION = False
-        self.__dict__.update(kwargs)
-
-
-class FakePipe:
-    """Minimal stand-in exposing only what create_request_payload touches
-    before (and up to) the beta-header assembly for a fast-mode-only path:
-    no files, no tools, no thinking, no skills, no compaction."""
-
-    API_VERSION = "2026-01-01"
-
-    def __init__(self, valves: FakeValves, supports_fast_mode: bool, fast_mode_beta: bool):
-        self.valves = valves
-        self._supports_fast_mode = supports_fast_mode
-        self._fast_mode_beta = fast_mode_beta
-
-    def get_model_info(self, actual_model_name: str) -> Dict[str, Any]:
-        return {
-            "max_tokens": 64000,
-            "supports_effort": False,
-            "supports_thinking": False,
-            "supports_fast_mode": self._supports_fast_mode,
-            # True for the research-preview models (Opus 5, Opus 4.8); Opus 5.5 is GA.
-            "fast_mode_beta": self._fast_mode_beta,
-        }
-
-    def _convert_messages_to_claude_format(self, raw_messages):
-        # (system_messages, processed_messages, previous_marker_metadata)
-        return [], [], []
-
-    async def _get_full_context_texts(self, *args, **kwargs):
-        # (blocks_by_user_msg, markers, filenames) -- nothing to anchor.
-        return {}, [], []
-
-    def _convert_tools_to_claude_format(self, *args, **kwargs):
-        # (tools_list, api_tool_names)
-        return [], []
-
-    def _canonicalize_block(self, block):
-        return block
+# Load the built pipe itself: it brings every helper along, wherever a refactoring
+# moves it. After editing src/, rebuild before running this check.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.modules["open_webui"] = None  # same result where OpenWebUI is installed
+import anthropic_pipe  # noqa: E402
 
 
 async def _noop_event_emitter(event: Dict[str, Any]) -> None:
@@ -128,14 +40,24 @@ def build_pipe(
     enable_fast_mode_valve: bool,
     supports_fast_mode: bool,
     fast_mode_beta: bool = True,
-) -> FakePipe:
-    valves = FakeValves(ENABLE_FAST_MODE=enable_fast_mode_valve)
-    return FakePipe(valves, supports_fast_mode, fast_mode_beta)
+):
+    pipe = module.Pipe()
+    pipe.valves = module.Pipe.Valves(
+        ANTHROPIC_API_KEY="sk-admin-key", ENABLE_FAST_MODE=enable_fast_mode_valve
+    )
+    real_info = pipe.get_model_info
+    pipe.get_model_info = lambda model_name: {
+        **real_info(model_name),
+        "supports_fast_mode": supports_fast_mode,
+        # True for the research-preview models (Opus 5, Opus 4.8); Opus 5.5 is GA.
+        "fast_mode_beta": fast_mode_beta,
+    }
+    return pipe
 
 
 async def _call(
     module,
-    pipe: FakePipe,
+    pipe,
     *,
     anthropic_fast_metadata: Optional[bool] = None,
 ):
@@ -143,7 +65,7 @@ async def _call(
     metadata: Dict[str, Any] = {}
     if anthropic_fast_metadata is not None:
         metadata["anthropic_fast"] = anthropic_fast_metadata
-    user = {"valves": FakeUserValves()}
+    user = {"valves": module.Pipe.UserValves()}
     return await module.create_request_payload(
         pipe, body, metadata, user, None, _noop_event_emitter, None
     )
@@ -209,7 +131,7 @@ async def test_ga_fast_mode_model_omits_beta_header(module):
 
 
 async def main():
-    module = _load_module()
+    module = anthropic_pipe
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for test in tests:
         await test(module)

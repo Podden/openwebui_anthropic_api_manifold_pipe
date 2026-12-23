@@ -4,14 +4,120 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 from typing import Any, Awaitable, Callable
 
 logger = logging.getLogger(__name__)
 
 
-def _filter_tool_args(tool_entry: Any, args: dict) -> dict:
-    """Drop arguments the tool's own schema does not declare.
+# These wait for the user, a sub-agent or other tools and end by themselves, so
+# TOOL_CALL_TIMEOUT does not apply to them.
+OWUI_WAITING_TOOL_IDS = frozenset({"builtin:ask_user", "builtin:delegate_task", "builtin:run_program"})
+UPLOADED_FILE_PATH_RE = re.compile(r"/api/v1/files/.*|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", re.DOTALL)
+
+
+def _machine_wait_limit(name: str, args: Any, tool: Any) -> float:
+    """Seconds a machine call may block by its own ``wait``, plus a margin; 0 for every other tool.
+
+    Since Open Terminal 0.19.2 run_command waits 300 s, the most it accepts,
+    unless the call says otherwise. Cut off earlier, the command runs on but
+    nobody delivers its result.
+    """
+    tool_id = str((tool or {}).get("tool_id") or "")
+    if name not in ("run_command", "get_process_status") or not tool_id.startswith(("machine:", "terminal:")):
+        return 0
+    try:
+        wait = float(args["wait"])
+    except (KeyError, TypeError, ValueError):
+        wait = 300
+    return min(max(wait, 0), 300) + 15
+
+
+class MachineOffline(Exception):
+    """The computer behind a machine or external tool is not connected (OpenWebUI 0.14 tether)."""
+
+    pass  # the build strips docstrings
+
+
+async def _run_tool(tool: dict, args: dict, offline: dict) -> Any:
+    """Call a tool; once its computer turned out to be offline, the later calls of this reply fail at once.
+
+    ``offline`` maps tool_id -> message and lives as long as the pipe() run.
+    OpenWebUI ends its own tool loop in that case (``execution_error``).
+    """
+    tool_id = tool.get("tool_id")
+    if tool_id in offline:
+        raise MachineOffline(offline[tool_id])
+    result = await tool["callable"](**args)
+    if tool.get("type") in ("terminal", "external") and isinstance(result, tuple) and len(result) == 2:
+        body, headers = result
+        if headers is None and isinstance(body, dict) and body.get("code") == "tether_unavailable":
+            offline[tool_id] = (
+                f"The computer is offline ({body.get('error')}). "
+                "Do not call its tools again in this reply; answer without them."
+            )
+            raise MachineOffline(offline[tool_id])
+    return result
+
+
+def _guard_tools(tools: dict, offline: dict) -> dict:
+    """The tools with callables that go through ``_run_tool``, for the bash and text editor bridges."""
+    return {
+        name: {**tool, "callable": lambda _tool=tool, **args: _run_tool(_tool, args, offline)}
+        for name, tool in tools.items()
+        if isinstance(tool, dict) and tool.get("callable")
+    }
+
+
+def _prepare_tool_call(name: str, tool: dict, args: Any) -> tuple[dict, dict, str | None]:
+    """(tool, args, error): the same checks as OpenWebUI's execute_tool_call before it runs a tool."""
+    args = args if isinstance(args, dict) else {}
+    if (
+        name == "display_file"
+        and tool.get("type") == "terminal"
+        and UPLOADED_FILE_PATH_RE.fullmatch(str(args.get("path", "")))
+    ):
+        # An uploaded file is not on the machine; OpenWebUI attaches its own display_file for those.
+        if not tool.get("file_tool"):
+            return tool, args, "Error: Uploaded file display is not available."
+        tool = tool["file_tool"]
+    args, error = _filter_tool_args(tool, args)
+    return tool, args, error
+
+
+def _unwrap_params(tool_entry: Any, args: Any) -> Any:
+    """The real arguments when the model put all of them under a single ``params`` key.
+
+    Seen from Sonnet 5.5 with OpenWebUI's Tool Search, whose texts teach the
+    ``params`` key of a call_tool entry, and as ``{"params": "{}"}`` for tools
+    without arguments. The value is an object or its JSON string.
+    A tool that declares ``params`` itself keeps it; call_tool (0.13.0 and older
+    declare it) needs ``tool_name`` next to it. Returns ``args`` itself when
+    there is nothing to unwrap.
+    """
+    entry = tool_entry if isinstance(tool_entry, dict) else {}
+    # __labels__ / __approval__ may sit next to the wrapper.
+    if not isinstance(args, dict) or [k for k in args if not k.startswith("__")] != ["params"]:
+        return args
+    properties = ((entry.get("spec") or {}).get("parameters") or {}).get("properties")
+    if not isinstance(properties, dict):
+        return args
+    if "params" in properties and entry.get("tool_id") != f"builtin:{OWUI_CALL_TOOL_NAME}":
+        return args
+    inner = args["params"]
+    if isinstance(inner, str):
+        try:
+            inner = json.loads(inner)
+        except ValueError:
+            return args
+    if not isinstance(inner, dict):
+        return args
+    return {**inner, **{k: v for k, v in args.items() if k != "params"}}
+
+
+def _filter_tool_args(tool_entry: Any, args: dict) -> tuple[dict, str | None]:
+    """(args, error): drop arguments the tool's own schema does not declare.
 
     Mirrors what OpenWebUI does before invoking a tool in its native
     function-calling loop (``utils/middleware.py``: it intersects the call's
@@ -19,35 +125,38 @@ def _filter_tool_args(tool_entry: Any, args: dict) -> dict:
     undeclared key makes the callable raise ``TypeError: got an unexpected
     keyword argument`` and the tool fails outright.
 
-    This is not theoretical: for a tool whose schema declares no properties at
-    all, the API has been observed streaming ``{"params": "{}"}`` as the tool
-    input (seen in ``input_json_delta`` chunks, so it is what the model
-    produced, not something added on our side). OpenWebUI's own loop shrugs
-    that off; ours has to as well.
-
-    A tool with no declared properties still gets an empty dict rather than
-    being left alone — that is exactly the case the stray key shows up in.
+    OpenWebUI's builtin tools answer an undeclared argument with an
+    error (0.14.1): dropping it would report success for something the tool
+    never did. MCP tools get their arguments as they are.
     """
     if not isinstance(args, dict) or not args:
-        return args if isinstance(args, dict) else {}
+        return args if isinstance(args, dict) else {}, None
+    if isinstance(tool_entry, dict) and tool_entry.get("type") == "mcp":
+        return args, None
     spec = (tool_entry or {}).get("spec") if isinstance(tool_entry, dict) else None
     if not isinstance(spec, dict):
-        return args
+        return args, None
     params = spec.get("parameters")
     if not isinstance(params, dict) or not isinstance(params.get("properties"), dict):
         # No usable schema — passing the args through unchanged is the safer
         # guess than dropping everything.
-        return args
+        return args, None
     allowed = params["properties"].keys()
     kept = {k: v for k, v in args.items() if k in allowed}
     dropped = [k for k in args if k not in allowed]
+    unknown = [k for k in dropped if not k.startswith("__")]
+    if unknown and tool_entry.get("type") == "builtin":
+        return kept, (
+            f"Error: {spec.get('name', '?')} does not take {', '.join(unknown)}. "
+            f"Its arguments are: {', '.join(allowed) or 'none'}."
+        )
     if dropped:
         logger.warning(
             "Tool '%s': dropped undeclared argument(s) %s not in its schema",
             spec.get("name", "?"),
             dropped,
         )
-    return kept
+    return kept, None
 
 
 def _call_tool_error(message: str, offered: set | None) -> str:
@@ -77,7 +186,12 @@ def _resolve_owui_call_tool(
     try:
         if not isinstance(tool_input, dict) or set(tool_input) != {"tool_name", "params"}:
             raise ValueError("call_tool requires tool_name and params.")
-        name = tool_input["tool_name"]
+        name, params = tool_input["tool_name"], tool_input["params"]
+        if name == OWUI_CALL_TOOL_NAME:
+            # Some models wrap a call in a second call_tool; unwrap that one layer.
+            inner = json.loads(params) if isinstance(params, str) and params.strip() else params
+            if isinstance(inner, dict) and set(inner) == {"tool_name", "params"}:
+                name, params = inner["tool_name"], inner["params"]
         if not isinstance(name, str) or not name.strip():
             raise ValueError("tool_name must be a non-empty string.")
         if name in {OWUI_SEARCH_TOOL_NAME, OWUI_CALL_TOOL_NAME}:
@@ -86,14 +200,13 @@ def _resolve_owui_call_tool(
             raise ValueError(unavailable_tool_message(name, offered))
         if name not in tools:
             raise ValueError(f'Tool "{name}" is not available. Search for an available tool.')
-        params = tool_input["params"]
         if isinstance(params, str):
             params = json.loads(params) if params.strip() else {}
         if not isinstance(params, dict):
             raise ValueError("params must decode to a JSON object.")
     except (TypeError, ValueError) as error:
         return OWUI_CALL_TOOL_NAME, {}, _call_tool_error(f"Error: {error}", offered)
-    return name, params, None
+    return name, _unwrap_params(tools[name], params), None
 
 
 def _owui_call_tool_batch(tool_input: Any) -> list | None:
@@ -111,8 +224,9 @@ def _owui_call_tool_batch(tool_input: Any) -> list | None:
 class OwuiToolBatch(list):
     """Raw per-entry results of a batched ``call_tool``, for the tool loop to finish.
 
-    Each entry: ``tool_name``, ``arguments``, ``labels``, ``status``, ``output``
-    (the tool's raw return value, e.g. an HTMLResponse), ``started_at``,
+    Each entry: ``tool_name``, ``tool`` (its OpenWebUI entry), ``arguments``,
+    ``labels``, ``status``, ``output`` (the tool's raw return value, e.g. an
+    HTMLResponse or a tool server's (data, headers)), ``started_at``,
     ``ended_at``. The loop runs OpenWebUI's process_tool_result per entry, so
     every call keeps its own embeds and files, as in OpenWebUI's own loop.
     """
@@ -126,18 +240,24 @@ class OwuiToolBatch(list):
         )
 
 
-async def _run_owui_call_tool_batch(entries: list, tools: dict, offered: set | None = None) -> Any:
+async def _run_owui_call_tool_batch(
+    entries: list, tools: dict, offered: set | None = None, offline: dict | None = None
+) -> Any:
     """Run a batch one call after another; an OwuiToolBatch, or the validation error text."""
     if not entries:
         return _call_tool_error("Error: call_tool requires a non-empty calls array.", offered)
     if any(not isinstance(e, dict) or set(e) != {"tool_name", "params"} for e in entries):
         return _call_tool_error("Error: Each call requires tool_name and params.", offered)
     batch = OwuiToolBatch()
+    offline = {} if offline is None else offline
     for entry in entries:
         name, params, error = _resolve_owui_call_tool(entry, tools, offered)
         tool = tools.get(name) or {}
         params, labels, _approval = split_owui_call_metadata(params)
+        if not error and tool.get("callable"):
+            tool, params, error = _prepare_tool_call(name, tool, params)
         result = {"tool_name": name if not error else entry["tool_name"],
+                  "tool": tool,
                   "arguments": params if isinstance(params, dict) else {},
                   "labels": labels if tool.get("display_labels") else None,
                   "started_at": time.time()}
@@ -145,10 +265,7 @@ async def _run_owui_call_tool_batch(entries: list, tools: dict, offered: set | N
             result.update(status="failed", output=error or f'Error: Tool "{name}" cannot run here.')
         else:
             try:
-                output = await tool["callable"](**_filter_tool_args(tool, params))
-                if isinstance(output, tuple) and output:
-                    output = output[0]  # tool servers return (data, headers)
-                result.update(status="completed", output=output)
+                result.update(status="completed", output=await _run_tool(tool, params, offline))
             except Exception as e:  # one failed call must not drop the others' results
                 result.update(status="failed", output=f"Error: {e}")
         result["ended_at"] = time.time()
@@ -244,6 +361,9 @@ async def handle_tool_use_block_stop(ctx: Any) -> None:
     builtin_tools = ctx.builtin_tools
     api_tool_names = ctx.api_tool_names
     offered = getattr(ctx, "offered_tool_names", None) or set()
+    offline = getattr(ctx, "offline_machines", None)
+    if offline is None:
+        offline = {}
     running_tool_tasks = tool_use.running_tasks
     emit_delta = ctx.emit_delta
     emit_event = ctx.event_emitter
@@ -277,6 +397,9 @@ async def handle_tool_use_block_stop(ctx: Any) -> None:
         call_tool_error = None
         call_tool_batch = None
         if tools and (tools.get(tool_name) or {}).get("tool_id") == f"builtin:{OWUI_CALL_TOOL_NAME}":
+            unwrapped = _unwrap_params(tools[tool_name], tool_input)
+            if unwrapped is not tool_input:
+                tool_input = tool_call_data["shown_input"] = unwrapped
             call_tool_batch = _owui_call_tool_batch(tool_input)
             if call_tool_batch is not None and len(call_tool_batch) == 1:
                 tool_input, call_tool_batch = call_tool_batch[0], None
@@ -292,6 +415,16 @@ async def handle_tool_use_block_stop(ctx: Any) -> None:
                     ctx.items.dispatched(tool_call_data.get("id"), tool_name, tool_input)
 
         tool = tools.get(tool_name) if tools else None
+        if not (tool and tool.get("callable")):
+            tool = builtin_tools.get(tool_name) or tool
+
+        # The approval prompt shows the unwrapped arguments; tool_call_data["input"]
+        # stays as the model sent it, because the replay is built from it.
+        wrapped = False
+        if tool and tool.get("callable") and tool_call_data.get("name") == tool_name:
+            unwrapped = _unwrap_params(tool, tool_input)
+            wrapped = unwrapped is not tool_input
+            tool_input = unwrapped
 
         # OpenWebUI 0.13 adds `__labels__` (Tool Call Labels) and `__approval__`
         # (Auto tool permissions) to tool schemas and marks the tools it did
@@ -300,16 +433,29 @@ async def handle_tool_use_block_stop(ctx: Any) -> None:
         if isinstance(tool, dict) and (tool.get("display_labels") or tool.get("approval_review")):
             tool_input, labels, approval_required = split_owui_call_metadata(tool_input)
             if tool_call_data.get("name") == tool_name:
-                tool_call_data["input"] = tool_input
+                tool_call_data["input"] = split_owui_call_metadata(tool_call_data.get("input"))[0]
             if tool.get("approval_review"):
                 tool_call_data["approval_required"] = approval_required is not False
             if labels and tool.get("display_labels") and getattr(ctx, "items", None) is not None:
                 ctx.items.call_labels(tool_call_data.get("id"), labels, tool_input)
 
+        if wrapped:
+            tool_call_data["shown_input"] = tool_input
+
         if call_tool_batch is not None:
+            # The calls run one after another under one limit.
+            batch_calls = [_resolve_owui_call_tool(entry, tools, offered)[:2] for entry in call_tool_batch]
+            machine_wait = sum(_machine_wait_limit(name, args, tools.get(name)) for name, args in batch_calls)
+            batch_timeout = None
+            if any((tools.get(name) or {}).get("tool_id") in OWUI_WAITING_TOOL_IDS for name, _args in batch_calls):
+                batch_timeout = float("inf")
+            elif machine_wait:
+                batch_timeout = pipe.valves.TOOL_CALL_TIMEOUT + machine_wait
             task = asyncio.create_task(
                 pipe._await_tool_task_result(
-                    tool_call_data, _run_owui_call_tool_batch(call_tool_batch, tools, offered)
+                    tool_call_data,
+                    _run_owui_call_tool_batch(call_tool_batch, tools, offered, offline),
+                    timeout_s=batch_timeout,
                 )
             )
             running_tool_tasks.append(task)
@@ -336,10 +482,11 @@ async def handle_tool_use_block_stop(ctx: Any) -> None:
             and "run_command" in tools
         ):
             args = tool_input if isinstance(tool_input, dict) else {}
+            tool_call_data["resolved"] = (tool_name, args, {"type": "terminal"})
             task = asyncio.create_task(
                 pipe._await_tool_task_result(
                     tool_call_data,
-                    pipe._dispatch_bash_tool(args, tools, emit_event),
+                    pipe._dispatch_bash_tool(args, _guard_tools(tools, offline), emit_event),
                     timeout_s=pipe.valves.BASH_TOOL_TIMEOUT + 15,
                 )
             )
@@ -353,10 +500,11 @@ async def handle_tool_use_block_stop(ctx: Any) -> None:
             and "replace_file_content" in tools
         ):
             args = tool_input if isinstance(tool_input, dict) else {}
+            tool_call_data["resolved"] = (tool_name, args, {"type": "terminal"})
             task = asyncio.create_task(
                 pipe._await_tool_task_result(
                     tool_call_data,
-                    pipe._dispatch_text_editor_tool(args, tools, emit_event),
+                    pipe._dispatch_text_editor_tool(args, _guard_tools(tools, offline), emit_event),
                     timeout_s=pipe.valves.BASH_TOOL_TIMEOUT + 15,
                 )
             )
@@ -367,29 +515,24 @@ async def handle_tool_use_block_stop(ctx: Any) -> None:
                 len(running_tool_tasks),
             )
         elif tool and tool.get("callable"):
-            args = _filter_tool_args(tool, tool_input if isinstance(tool_input, dict) else {})
+            tool, args, args_error = _prepare_tool_call(tool_name, tool, tool_input)
+            if args_error:
+
+                async def args_error_result(message=args_error):
+                    """Return the argument error as the tool result; the tool does not run."""
+                    return message
+
+                awaitable = args_error_result()
+            else:
+                # What really runs, for the timeout, the approval and the result processing.
+                tool_call_data["resolved"] = (tool_name, args, tool)
+                awaitable = _run_tool(tool, args, offline)
             task = asyncio.create_task(
-                pipe._await_tool_task_result(tool_call_data, tool["callable"](**args))
+                pipe._await_tool_task_result(tool_call_data, awaitable, ask=not args_error)
             )
             running_tool_tasks.append(task)
             logger.debug(
-                "🚀 Started immediate execution for user tool '%s' (task #%d)",
-                tool_name,
-                len(running_tool_tasks),
-            )
-        elif tool_name in builtin_tools and builtin_tools[tool_name].get("callable"):
-            args = _filter_tool_args(
-                builtin_tools[tool_name], tool_input if isinstance(tool_input, dict) else {}
-            )
-            task = asyncio.create_task(
-                pipe._await_tool_task_result(
-                    tool_call_data,
-                    builtin_tools[tool_name]["callable"](**args),
-                )
-            )
-            running_tool_tasks.append(task)
-            logger.debug(
-                "🚀 Started immediate execution for builtin tool '%s' (task #%d)",
+                "🚀 Started immediate execution for tool '%s' (task #%d)",
                 tool_name,
                 len(running_tool_tasks),
             )

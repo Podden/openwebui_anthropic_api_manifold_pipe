@@ -45,6 +45,10 @@ async def handle_thinking_delta(delta: Any, ctx: Any) -> None:
         formatted = ctx.pipe._format_thinking_block(thinking.message, duration=None)
         await ctx.update_content_block(thinking.last_block, formatted, progress=True)
         thinking.last_block = formatted
+        # THINKING_DISPLAY "titles": each non-empty delta is one finished title.
+        title = thinking_text.strip()
+        if title and getattr((ctx.user or {}).get("valves"), "THINKING_DISPLAY", None) == "titles":
+            await ctx.status.thinking(title)
 
 
 def handle_signature_delta(delta: Any, ctx: Any) -> None:

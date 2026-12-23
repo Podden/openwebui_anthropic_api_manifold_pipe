@@ -72,12 +72,13 @@ class PipeRequestToolsMethods:
         has_write_file = bool(__tools__ and "write_file" in __tools__ and __tools__["write_file"].get("callable"))
         has_replace_file = bool(__tools__ and "replace_file_content" in __tools__ and __tools__["replace_file_content"].get("callable"))
         # Only bridge when Open Terminal is actually active for this request.
-        # `terminal_id` is OpenWebUI's canonical signal (set from the request
-        # body when a terminal session is attached); the callables can linger
-        # in __tools__ without an active terminal, so gating on presence alone
-        # is unreliable. No terminal_id → native tools are not injected and the
-        # request falls back to code_execution (see request_payload.py).
-        terminal_active = bool(__metadata__ and __metadata__.get("terminal_id"))
+        # `machine_id` (OpenWebUI >= 0.13.5; `terminal_id` before) is the
+        # canonical signal, set from the request body when a terminal session
+        # is attached; the callables can linger in __tools__ without an active
+        # terminal, so gating on presence alone is unreliable. Neither id →
+        # native tools are not injected and the request falls back to
+        # code_execution (see request_payload.py).
+        terminal_active = bool(__metadata__ and (__metadata__.get("machine_id") or __metadata__.get("terminal_id")))
         bash_active = self.valves.ENABLE_BASH_TOOL and has_run_command and terminal_active
         text_editor_active = (
             self.valves.ENABLE_TEXT_EDITOR_TOOL
@@ -86,6 +87,13 @@ class PipeRequestToolsMethods:
             and terminal_active
         )
         terminal_hidden_names: set[str] = set()
+        # OpenWebUI's run_program does the same job as Claude's programmatic tool
+        # calling, but reaches neither the Anthropic tools nor bash: only one goes out.
+        if ((__tools__ or {}).get("run_program") or {}).get("tool_id") == "builtin:run_program" and (
+            self.valves.ENABLE_PROGRAMMATIC_TOOL_CALLING
+            and self.get_model_info(actual_model_name).get("supports_programmatic_calling", False)
+        ):
+            anthropic_server_tool_names = anthropic_server_tool_names | {"run_program"}
         if bash_active:
             terminal_hidden_names.add("run_command")
         if text_editor_active:
@@ -269,14 +277,15 @@ class PipeRequestToolsMethods:
             advisor_model = __user__["valves"].ADVISOR_MODEL
 
             # Valid advisor models per executor, from the model compatibility
-            # table of the advisor tool docs (2026-11-10). allowed[0] is the
+            # table of the advisor tool docs (2026-12-23). allowed[0] is the
             # fallback when the configured advisor is not valid for the
             # executor, so each list starts with the strongest advisor every
-            # account can call (Mythos needs a verified organization).
+            # account can call (Mythos needs a verified organization, Opus 5.6
+            # 30-day data retention).
             fable_52 = ["claude-fable-5-2", "claude-mythos-5-2"]
             fable_51 = fable_52 + ["claude-fable-5-1", "claude-mythos-5-1"]
-            opus_5 = ["claude-opus-5-5", "claude-opus-5"] + fable_51 + ["claude-fable-5", "claude-mythos-5"]
-            opus_47 = opus_5 + ["claude-opus-4-8", "claude-opus-4-7", "claude-sonnet-5-5"]
+            opus_5 = ["claude-opus-5-5", "claude-opus-5"] + fable_51 + ["claude-fable-5", "claude-mythos-5", "claude-opus-5-6"]
+            opus_47 = opus_5 + ["claude-opus-4-8", "claude-opus-4-7", "claude-sonnet-5-5", "claude-sonnet-5-6"]
             sonnet_5 = opus_47 + ["claude-sonnet-5", "claude-haiku-5-5"]
             valid_advisors = {
                 "claude-fable-5-2": fable_52,
@@ -285,12 +294,14 @@ class PipeRequestToolsMethods:
                 "claude-mythos-5-1": fable_51,
                 "claude-fable-5": opus_5,
                 "claude-mythos-5": opus_5,
+                "claude-opus-5-6": opus_5,
                 "claude-opus-5-5": opus_5,
                 "claude-opus-5": opus_5,
                 "claude-opus-4-8": opus_47,
                 "claude-opus-4-7": opus_47,
                 "claude-opus-4-6": sonnet_5 + ["claude-opus-4-6"],
-                "claude-sonnet-5-5": opus_5 + ["claude-sonnet-5-5"],
+                "claude-sonnet-5-6": opus_5 + ["claude-sonnet-5-6"],
+                "claude-sonnet-5-5": opus_5 + ["claude-sonnet-5-5", "claude-sonnet-5-6"],
                 "claude-sonnet-5": sonnet_5,
                 "claude-sonnet-4-6": sonnet_5 + ["claude-opus-4-6", "claude-sonnet-4-6"],
                 "claude-haiku-5-5": sonnet_5,
@@ -409,6 +420,18 @@ class PipeRequestToolsMethods:
         user_excludes = normalize_tool_name_list(
             __user__["valves"].TOOL_SEARCH_EXCLUDE_TOOLS
         )
+        # OpenWebUI marks its own tools in __tools__: tool_id "builtin:<name>",
+        # Open Terminal "machine:<id>" (0.13.5+) or "terminal:<id>". Those this
+        # pipe does not list, or listed only after a user may have saved the
+        # valve, are excluded like the rest. Older names stay under the valve,
+        # which is how a user opts one into deferral.
+        user_excludes |= {
+            name
+            for name, tool in (__tools__ or {}).items()
+            if (name not in OPENWEBUI_BUILTIN_TOOL_NAMES or name in OPENWEBUI_BUILTIN_TOOL_NAMES_SINCE_0_11_4)
+            and isinstance(tool, dict)
+            and str(tool.get("tool_id") or "").startswith(("builtin:", "machine:", "terminal:"))
+        }
 
         for claude_tool in claude_tools:
             # Check if tool should be deferred for tool search

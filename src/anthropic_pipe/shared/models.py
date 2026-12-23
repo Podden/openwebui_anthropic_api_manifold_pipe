@@ -1,6 +1,7 @@
 """Compiled Pipe method group extracted from pipe_template.py."""
 from __future__ import annotations
 
+import fnmatch
 import logging
 import re
 
@@ -8,6 +9,51 @@ logger = logging.getLogger(__name__)
 
 
 class PipeModelSupportMethods:
+    # "Newest" entries (NEWEST_MODELS): alias id -> family.
+    NEWEST_ALIASES = {
+        f"claude-{family}-newest": family for family in ("opus", "sonnet", "haiku", "fable")
+    }
+
+    @staticmethod
+    def _newest_of(family: str, model_ids) -> Optional[str]:
+        """The id with the highest version in ``family`` (then the latest date), or None."""
+        # claude-opus-5, claude-opus-5-6, claude-opus-4-5-20251101, claude-opus-4-20250514
+        pattern = re.compile(rf"claude-{family}-(\d{{1,2}})(?:-(\d{{1,2}}))?(?:-(\d{{8}}))?")
+        found = [(match, i) for i in model_ids if (match := pattern.fullmatch(i))]
+        if not found:
+            return None
+        return max(found, key=lambda e: (int(e[0][1]), int(e[0][2] or 0), e[0][3] or ""))[1]
+
+    async def _ensure_model_capabilities(self) -> None:
+        """Load the model list if no capabilities are known yet.
+
+        The cache is empty after the function is updated or OpenWebUI restarts.
+        Until somebody opened the model list, chats ran on the conservative
+        defaults: other tools than before, so also another prompt cache.
+        """
+        if self._api_capabilities_cache or (getattr(self.valves, "ENABLED_MODELS", "") or "").strip():
+            return
+        if time.time() - Pipe._capabilities_failed_ts < self.CAPABILITIES_RETRY_SECONDS:
+            return
+        try:
+            await asyncio.wait_for(self._discover_anthropic_models(), self.CAPABILITIES_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
+            logger.warning("Model list did not load in time; using the built-in model data")
+        if not self._api_capabilities_cache:
+            Pipe._capabilities_failed_ts = time.time()
+
+    async def _resolve_newest_model(self, body: dict) -> dict:
+        """``body`` with a "newest" alias replaced by the real model id; the API does not know the alias."""
+        requested = str(body.get("model") or "")
+        alias = requested.split("/")[-1]
+        family = self.NEWEST_ALIASES.get(alias)
+        if not family:
+            return body
+        ids = [m["id"].removeprefix("anthropic/") for m in await self._discover_anthropic_models()]
+        real = self._newest_of(family, ids) or self._newest_of(family, self.MODEL_CAPABILITY_OVERRIDES)
+        logger.info(f"Model {alias} resolved to {real}")
+        return {**body, "model": requested.removesuffix(alias) + real}
+
     @classmethod
     def _parse_api_capabilities(cls, model) -> dict:
         """Parse capabilities from an Anthropic API ModelInfo object into our internal format."""
@@ -155,7 +201,46 @@ class PipeModelSupportMethods:
         ]
         return hashlib.sha1("\x1f".join(parts).encode("utf-8")).hexdigest()
 
+    def _model_filter_allows(self, model_id: str) -> bool:
+        """True when MODEL_FILTER lets the bare model id into the model list.
+
+        Entries are fnmatch globs, case-insensitive on every OS (fnmatchcase on
+        lowercased strings; plain fnmatch ignores case on Windows only). An
+        entry without wildcards matches the exact id. ``!`` entries exclude
+        after the includes; only excludes start from all models.
+        """
+        entries = [
+            e.strip().lower()
+            for e in (getattr(self.valves, "MODEL_FILTER", "") or "").split(",")
+            if e.strip()
+        ]
+        includes = [e for e in entries if not e.startswith("!")]
+        excludes = [e[1:].strip() for e in entries if e.startswith("!")]
+        model_id = model_id.lower()
+        if includes and not any(fnmatch.fnmatchcase(model_id, p) for p in includes):
+            return False
+        return not any(fnmatch.fnmatchcase(model_id, p) for p in excludes if p)
+
     async def get_anthropic_models(self) -> List[dict]:
+        """OpenWebUI model dicts, narrowed by the MODEL_FILTER valve.
+
+        Only the listing is filtered: the capability cache keeps every model, so a
+        filter change needs no refetch and pipe() never consults the filter.
+        OpenWebUI itself rejects requests for ids missing from this list.
+        """
+        models = await self._discover_anthropic_models()
+        if getattr(self.valves, "NEWEST_MODELS", False):
+            ids = [m["id"].removeprefix("anthropic/") for m in models]
+            models = models + [
+                self._build_openwebui_model_entry(
+                    alias, self.get_model_info(real), f"Claude {family.capitalize()} (newest)"
+                )
+                for alias, family in self.NEWEST_ALIASES.items()
+                if (real := self._newest_of(family, ids))
+            ]
+        return [m for m in models if self._model_filter_allows(m["id"].removeprefix("anthropic/"))]
+
+    async def _discover_anthropic_models(self) -> List[dict]:
         """
         Fetches the current list of Anthropic models using the official Anthropic Python SDK.
         Parses capabilities from the API response and caches them.

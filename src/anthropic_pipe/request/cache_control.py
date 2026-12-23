@@ -654,7 +654,7 @@ class PipeCacheControlMethods:
             text = block.get("text", "")
             if (
                 "<context>" in text
-                or ("### Task:" in text and "<source" in text)
+                or "<source id=" in text
                 or MEMORY_CONTEXT_APPENDIX_HEADER in text
             ):
                 return i

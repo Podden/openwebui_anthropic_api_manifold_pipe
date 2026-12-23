@@ -7,50 +7,23 @@ Covers the three ways this can go wrong in a live install:
 - a missing or changed WEBUI_SECRET_KEY silently producing a garbage key
   instead of a readable error.
 
-Extracts the encryption block from the built artifact so it tests what actually
-ships, without importing OpenWebUI.
+Runs against the built ``anthropic_pipe.py`` so it tests what actually ships, without
+importing OpenWebUI.
 
 Usage:
     python helpers/test_valve_encryption.py
 """
 from __future__ import annotations
 
-import base64
-import hashlib
 import os
 import sys
-import types
 from pathlib import Path
 
-ARTIFACT = Path(__file__).resolve().parents[1] / "anthropic_pipe.py"
-
-START = "# SECRET VALVE ENCRYPTION"
-END = "# Import OpenWebUI builtin tools helper"
-
-
-def load_encryption_module():
-    """Execute just the encryption block from the compiled artifact."""
-    source = ARTIFACT.read_text(encoding="utf-8")
-    start = source.index(START)
-    end = source.index(END, start)
-    block = source[start:end]
-
-    module = types.ModuleType("_valve_encryption")
-    module.__dict__.update(
-        {
-            "os": os,
-            "base64": base64,
-            "hashlib": hashlib,
-            "logging": __import__("logging"),
-            "logger": __import__("logging").getLogger("test"),
-            "Optional": __import__("typing").Optional,
-            "Any": __import__("typing").Any,
-        }
-    )
-    exec(compile(block, "artifact_encryption_block", "exec"), module.__dict__)
-    sys.modules["_valve_encryption"] = module
-    return module
-
+# Load the built pipe itself: it brings every helper along, wherever a refactoring
+# moves it. After editing src/, rebuild before running this check.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.modules["open_webui"] = None  # same result where OpenWebUI is installed
+import anthropic_pipe  # noqa: E402
 
 SECRET_A = "test-secret-key-aaaa"
 SECRET_B = "test-secret-key-bbbb"
@@ -185,7 +158,7 @@ def test_existing_ciphertext_survives_flag_flip(m):
 
 
 def main():
-    module = load_encryption_module()
+    module = anthropic_pipe
     original_secret = os.environ.get("WEBUI_SECRET_KEY")
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     try:

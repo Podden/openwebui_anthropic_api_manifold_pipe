@@ -84,18 +84,23 @@ class PipeRequestRagMethods:
 
                 text = block.get("text", "")
                 match = PATTERN_RAG_MESSAGE.search(text)
-
-                if not match:
+                if match:
+                    start, end = match.span()
+                elif "<source id=" in text and block is content[-1]:
+                    # The trailing block _split_rag_into_trailing_block cut off
+                    # via the metadata signal, from a template the pattern does
+                    # not know: the whole block is the template.
+                    start, end = 0, len(text)
+                else:
                     new_content.append(block)
                     continue
 
                 # Found RAG content - extract and modify it
-                rag_content = match.group(0)
+                rag_content = text[start:end]
                 modified_rag = self._remove_sources_from_rag(
                     rag_content, filenames_to_remove
                 )
 
-                start, end = match.span()
                 if not modified_rag:
                     # All sources removed - remove entire RAG block
                     new_text = text[:start] + text[end:]
@@ -173,6 +178,47 @@ class PipeRequestRagMethods:
 
         extracted_context = "\n\n".join(extracted_parts) if extracted_parts else None
         return cleaned_text.strip(), extracted_context
+
+    # Counted from the container's creation. The API's expires_at must not be used
+    # here: it is a rolling value about an hour after the last use, and a container
+    # comes back under its id, with its files, long after that (measured 2026-12-23).
+    # The real limit is 30 days after creation (docs, "Container reuse"); one day is
+    # the margin, because a request with a dead id may get no error: Claude then
+    # just has no shell and no files.
+    CONTAINER_LIFETIME_SECONDS = 29 * 24 * 3600
+
+    def _container_signature(self, user: Optional[dict], container: str) -> str:
+        """Ties ``valid_until:container_id`` to the user and the API key; "" when that is impossible.
+
+        Containers belong to the API key's workspace, so the API lets every
+        user of the pipe into them, and the marker sits in the chat text: a
+        cloned or edited chat can name somebody else's container.
+        """
+        secret = os.environ.get("WEBUI_SECRET_KEY", "").strip()
+        user_id = str((user or {}).get("id") or "")
+        if not (secret and user_id):
+            return ""
+        try:
+            scope = self._api_key_scope(self._effective_api_key(user))
+        except ValueError:  # the stored key cannot be decrypted
+            return ""
+        message = "\0".join(("anthropic-container", user_id, scope, container))
+        return hmac.new(secret.encode(), message.encode(), hashlib.sha256).hexdigest()
+
+    def _container_marker_value(self, user: Optional[dict], container_id: str) -> str:
+        """``signature:valid_until:container_id`` for a new container, "" when it cannot be signed."""
+        container = f"{int(time.time()) + self.CONTAINER_LIFETIME_SECONDS}:{container_id}"
+        signature = self._container_signature(user, container)
+        return f"{signature}:{container}" if signature else ""
+
+    def _own_container_id(self, user: Optional[dict], marker_value: str) -> Optional[str]:
+        """The container id of a marker written for this user and key, else None (also when it is too old)."""
+        signature, _, container = marker_value.partition(":")
+        expected = self._container_signature(user, container)
+        if not expected or not hmac.compare_digest(signature.encode(), expected.encode()):
+            return None
+        valid_until, _, container_id = container.partition(":")
+        return container_id if int(valid_until) > time.time() else None
 
     def _create_metadata_marker(self, id: str, value: str, messagenum: int = 0) -> str:
         """Build a URL-encoded inline metadata marker string for embedding in assistant text."""

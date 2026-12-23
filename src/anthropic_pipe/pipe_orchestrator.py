@@ -33,6 +33,9 @@ class PipeOrchestratorMethods:
             __request__=__request__, __event_call__=__event_call__,
         )
         self._start_legacy_migration(str(body.get("model") or ""))
+        args["__owui_model__"] = body.get("model")
+        await self._ensure_model_capabilities()
+        body = args["body"] = await self._resolve_newest_model(body)
         if not self._streams_items(body, __event_emitter__, __metadata__, __task__, __request__):
             logger.debug("pipe(): text mode")
             return await self._pipe_run(**args)
@@ -63,6 +66,60 @@ class PipeOrchestratorMethods:
             and not internal
             and not _owui_version_below((0, 12, 2))
         )
+
+    @staticmethod
+    def _tool_limit_note(used: int, limit: int) -> str:
+        """What Claude is told in a tool result when few tool calls are left, else ""."""
+        remaining = limit - used
+        if remaining == 1:
+            return (
+                f"[Tool call limit: {used}/{limit} used, 1 left. The turn ends after the next tool call. "
+                "Answer in text now instead of calling more tools, and suggest that the user continues if needed.]"
+            )
+        if 1 < remaining <= 5:
+            return f"[Tool call limit: {used}/{limit} used, {remaining} left. Plan the remaining tool calls carefully.]"
+        return ""
+
+    @staticmethod
+    async def _unfold_message_start(stream: Any):
+        """The stream's events, with blocks that came inside message_start as events of their own.
+
+        When a running code execution script makes its next tool call, the API
+        sends that tool_use complete in message_start, with the stop reason
+        set and without any content_block event.
+        """
+        pending_stop = None
+        async for event in stream:
+            event_type = getattr(event, "type", None)
+            if event_type == "message_stop" and pending_stop:
+                yield pending_stop
+                pending_stop = None
+            yield event
+            if event_type == "message_delta" and getattr(getattr(event, "delta", None), "stop_reason", None):
+                pending_stop = None
+            if event_type != "message_start":
+                continue
+            message = getattr(event, "message", None)
+            blocks = list(getattr(message, "content", None) or [])
+            for index, block in enumerate(blocks):
+                yield SimpleNamespace(type="content_block_start", index=index, content_block=block)
+                block_type = getattr(block, "type", None)
+                delta = None
+                if block_type == "text":
+                    delta = SimpleNamespace(type="text_delta", text=block.text)
+                elif block_type == "thinking":
+                    delta = SimpleNamespace(type="thinking_delta", thinking=block.thinking)
+                elif block_type == "server_tool_use":
+                    delta = SimpleNamespace(type="input_json_delta", partial_json=json.dumps(getattr(block, "input", None) or {}))
+                if delta is not None:  # a tool_use start already carries its input
+                    yield SimpleNamespace(type="content_block_delta", index=index, delta=delta)
+                yield SimpleNamespace(type="content_block_stop", index=index, content_block=block)
+            if blocks and getattr(message, "stop_reason", None):
+                pending_stop = SimpleNamespace(type="message_delta", usage=None, delta=SimpleNamespace(
+                    stop_reason=message.stop_reason, container=getattr(message, "container", None),
+                    stop_details=getattr(message, "stop_details", None)))
+        if pending_stop:
+            yield pending_stop
 
     async def _item_events(self, items: Any, run: Any):
         """Yield the item events while the pipe runs; stopping the stream cancels the run."""
@@ -108,10 +165,15 @@ class PipeOrchestratorMethods:
         __request__: Optional[Any] = None,
         __event_call__: Optional[Callable[[Dict[str, Any]], Awaitable[Any]]] = None,
         __items__: Any = None,
+        __owui_model__: Optional[str] = None,
     ):
         """
         OpenWebUI Claude streaming pipe with integrated streaming logic.
+
+        ``__owui_model__`` is the id OpenWebUI knows; it differs from
+        ``body["model"]`` when a "newest" entry was resolved.
         """
+        __owui_model__ = __owui_model__ or body.get("model")
         # =========================================================================
         # PHASE 1: RESPONSE ACCUMULATION STATE
         # =========================================================================
@@ -218,41 +280,9 @@ class PipeOrchestratorMethods:
             if inspect.isawaitable(__tools__):
                 __tools__ = await __tools__
 
-            # STEP 2.5: Get builtin tools from OpenWebUI (for tools from body.tools)
+            # STEP 2.5: OpenWebUI's builtin tools arrive in __tools__, already
+            # narrowed to what the admin allows for the model.
             builtin_tools = {}
-            if BUILTIN_TOOLS_AVAILABLE and __request__:
-                try:
-                    # Determine if memory feature is enabled
-                    memory_enabled = (
-                        __user__.get("settings", {}).get("ui", {}).get("memory", False)
-                        if __user__
-                        else False
-                    )
-                    # Skill tools come from OpenWebUI in __tools__ when the
-                    # model's Builtin Tools > Skills switch allows them.
-                    builtin_tools = get_builtin_tools(
-                        __request__,
-                        {
-                            "__user__": __user__,
-                            "__event_emitter__": __event_emitter__,
-                            "__chat_id__": (
-                                __metadata__.get("chat_id") if __metadata__ else None
-                            ),
-                            "__message_id__": (
-                                __metadata__.get("message_id") if __metadata__ else None
-                            ),
-                        },
-                        features={"memory": memory_enabled},
-                        model={"info": {"meta": {"builtinTools": {"skills": False}}}},
-                    )
-                    if inspect.isawaitable(builtin_tools):
-                        builtin_tools = await builtin_tools
-                    logger.debug(
-                        f"Loaded {len(builtin_tools)} builtin tools: {list(builtin_tools.keys())}"
-                    )
-                except Exception as e:
-                    logger.warning(f"Could not load builtin tools: {e}")
-                    builtin_tools = {}
 
             # Merge external tools from metadata (Open Terminal, external tool servers)
             # These have callables for execution but are not in __tools__ or builtin_tools
@@ -271,7 +301,7 @@ class PipeOrchestratorMethods:
             # prompt-based mode there, which bypasses this pipe's tool loop. From
             # 0.10 on unset means native, and an explicit "legacy" is the admin's call.
             if __tools__ and MODELS_AVAILABLE and _owui_version_below((0, 10, 0)):
-                openwebui_model_id = (__metadata__ or {}).get("model_id") or body.get("model")
+                openwebui_model_id = (__metadata__ or {}).get("model_id") or __owui_model__
                 try:
                     model = Models.get_model_by_id(openwebui_model_id) if openwebui_model_id else None
                     if inspect.isawaitable(model):  # sync before OpenWebUI 0.9
@@ -432,12 +462,35 @@ class PipeOrchestratorMethods:
             message_thread = MessageThread()
             if not getattr(self.valves, "ENABLE_MESSAGE_THREADS", False):
                 message_thread.disable()
+
+            # What the turn holds when an API attempt starts; discard_attempt
+            # goes back to it, so earlier tool-loop iterations keep their text.
+            attempt_text = ""
+            attempt_passthrough = 0
+
+            async def discard_attempt() -> None:
+                """Undo everything the current API attempt streamed, before it is sent again."""
+                nonlocal has_pending_tool_calls, tool_calls, sdk_final_message
+                if final_text() != attempt_text:
+                    await emit_message_replace(attempt_text)
+                final_message[:] = [attempt_text] if attempt_text else []
+                text_state.reset_for_retry()
+                request_ctx.state.thinking.reset_for_retry()
+                server_tool_state.reset_for_retry()
+                tool_use_state.reset_for_retry(attempt_passthrough)
+                request_ctx.state.reset_current_block()
+                has_pending_tool_calls, tool_calls, sdk_final_message = False, [], None
+                if request_ctx.items is not None:
+                    request_ctx.items.rollback()
+
             while (
                 current_function_calls < max_function_calls
                 and not conversation_ended
                 and retry_attempts <= self.valves.MAX_RETRIES
             ):
                 tool_loop_iteration += 1
+                attempt_text = final_text()
+                attempt_passthrough = len(tool_use_state.passthrough_calls)
                 # Reset per-iteration state
                 stream_output_tokens = 0
                 stream_web_search_requests = 0
@@ -496,7 +549,7 @@ class PipeOrchestratorMethods:
                     async with _stream_client.beta.messages.stream(
                         **_request
                     ) as stream:
-                        async for event in stream:
+                        async for event in self._unfold_message_start(stream):
                             event_type = getattr(event, "type", None)
                             stream_event_counts[event_type] = stream_event_counts.get(event_type, 0) + 1
                             logger.debug(f"Received stream event: {event_type} | counts: {stream_event_counts}")
@@ -622,10 +675,13 @@ class PipeOrchestratorMethods:
                                     delta_container_id = getattr(code_execution_container_id, "id", None) if hasattr(code_execution_container_id, "id") else (code_execution_container_id.get("id") if isinstance(code_execution_container_id, dict) else str(code_execution_container_id))
                                     if delta_container_id:
                                         current_container_id = payload_for_stream.get("container")
-                                        if current_container_id != delta_container_id:
+                                        if isinstance(current_container_id, dict):  # with skills
+                                            current_container_id = current_container_id.get("id")
+                                        _marker_value = self._container_marker_value(__user__, delta_container_id)
+                                        if current_container_id != delta_container_id and _marker_value:
                                             _container_marker = self._create_metadata_marker(
                                                 "container_id",
-                                                delta_container_id,
+                                                _marker_value,
                                                 messagenum=len(
                                                     payload_for_stream.get("messages", [])
                                                 ),
@@ -707,16 +763,12 @@ class PipeOrchestratorMethods:
                                                 if isinstance(tool_result, OwuiToolBatch):
                                                     batch_shown = []
                                                     for entry in tool_result:
-                                                        text, files, embeds = entry["output"], [], []
-                                                        if PROCESS_TOOL_RESULT_AVAILABLE and __request__:
-                                                            try:
-                                                                text, files, embeds = await process_tool_result(
-                                                                    __request__, entry["tool_name"], entry["output"],
-                                                                    "pipe", metadata=__metadata__, user=__user__,
-                                                                )
-                                                            except Exception as e:
-                                                                logger.warning(f"process_tool_result failed for '{entry['tool_name']}': {e}")
-                                                        tool_result_images.extend(self._tool_result_file_images(files, __user__))
+                                                        text, files, embeds, images = await self._finish_tool_result(
+                                                            __request__, __metadata__, __user__, __event_emitter__,
+                                                            (entry["tool_name"], entry["arguments"], entry["tool"]),
+                                                            entry["output"],
+                                                        )
+                                                        tool_result_images.extend(images)
                                                         if not isinstance(text, str):
                                                             try:
                                                                 text = json.dumps(text, ensure_ascii=False)
@@ -731,21 +783,17 @@ class PipeOrchestratorMethods:
                                                     tool_result = tool_result.combined([s["text"] for s in batch_shown])
                                                     tool_result_files = [f for s in batch_shown for f in s["files"]]
                                                     tool_result_embeds = [e for s in batch_shown for e in s["embeds"]]
-                                                elif PROCESS_TOOL_RESULT_AVAILABLE and __request__:
-                                                    try:
-                                                        tool_result, tool_result_files, tool_result_embeds = (
-                                                            await process_tool_result(
-                                                                __request__,
-                                                                tool_name,
-                                                                tool_result,
-                                                                "pipe",
-                                                                metadata=__metadata__,
-                                                                user=__user__,
-                                                            )
-                                                        )
-                                                    except Exception as e:
-                                                        logger.warning(f"process_tool_result failed for '{tool_name}': {e}")
-                                                    tool_result_images = self._tool_result_file_images(tool_result_files, __user__)
+                                                else:
+                                                    (
+                                                        tool_result,
+                                                        tool_result_files,
+                                                        tool_result_embeds,
+                                                        tool_result_images,
+                                                    ) = await self._finish_tool_result(
+                                                        __request__, __metadata__, __user__, __event_emitter__,
+                                                        tool_call_data.get("resolved") or (tool_name, tool_input, None),
+                                                        tool_result,
+                                                    )
 
                                                 # Emit files event if tool produced files
                                                 if tool_result_files and __event_emitter__:
@@ -782,6 +830,21 @@ class PipeOrchestratorMethods:
                                                         result_str = str(tool_result)
                                                 # Same bytes the next turn replays from the stored block.
                                                 result_str = self._canonical_tool_result_text(result_str)
+                                                shown_result = result_str
+                                                # The note on the remaining calls is part of the iteration's
+                                                # last result, so every later request replays it unchanged. As
+                                                # a message of its own it would be gone on the next request
+                                                # (changed prefix), and next to an open server tool call the
+                                                # API accepts nothing but tool_result blocks.
+                                                if (
+                                                    completed_results == len(tool_use_state.running_tasks)
+                                                    and tool_use_id not in tool_use_state.programmatic_ids
+                                                ):
+                                                    limit_note = self._tool_limit_note(
+                                                        current_function_calls + completed_results, max_function_calls
+                                                    )
+                                                    if limit_note:
+                                                        result_str = f"{result_str}\n\n{limit_note}" if result_str else limit_note
                                                 # Convert any embedded data:image;base64 URI (e.g. a
                                                 # read_file tool returning a PNG) into a real Anthropic
                                                 # image block instead of raw base64 TEXT, and apply the
@@ -804,7 +867,7 @@ class PipeOrchestratorMethods:
                                                     request_ctx.items.batch_result(tool_use_id, result_block, batch_shown)
                                                 elif request_ctx.items is not None:
                                                     request_ctx.items.tool_result(
-                                                        tool_use_id, result_block, result_str,
+                                                        tool_use_id, result_block, shown_result,
                                                         files=tool_result_files, embeds=tool_result_embeds,
                                                     )
 
@@ -925,18 +988,7 @@ class PipeOrchestratorMethods:
                                     # Available after the message_delta event updates it.
                                     _snap = getattr(stream, "current_message_snapshot", None)
                                     _stop_details = getattr(_snap, "stop_details", None) if _snap else None
-                                    _category = getattr(_stop_details, "category", None) if _stop_details else None
-                                    _explanation = getattr(_stop_details, "explanation", None) if _stop_details else None
-                                    _REFUSAL_LABELS = {
-                                        "cyber": "cybersecurity policy",
-                                        "bio": "biological safety policy",
-                                        "reasoning_extraction": "reasoning extraction policy",
-                                    }
-                                    _cat_label = _REFUSAL_LABELS.get(_category, "content policy") if _category else "content policy"
-                                    _ref_msg = f"\u26a0\ufe0f Request declined by Claude ({_cat_label})."
-                                    if _explanation:
-                                        _ref_msg += f"\n\n_{_explanation}_"
-                                    logger.info(f"\U0001f6ab Refusal: category={_category!r} explanation={len(_explanation or '')}c")
+                                    _ref_msg = self._refusal_message(_stop_details)
                                     if request_ctx.items is not None:
                                         await request_ctx.note(_ref_msg)
                                     else:
@@ -960,6 +1012,17 @@ class PipeOrchestratorMethods:
                                     # Reuse tool loop mechanism to auto-continue.
                                     has_pending_tool_calls = True
                                     logger.info("Compaction stop_reason — will auto-continue")
+                                elif stop_reason == "schema_enforcement_failed":
+                                    # The API's advice: discard the answer, run none of its tool calls.
+                                    logger.warning("stop_reason schema_enforcement_failed: answer discarded")
+                                    await discard_attempt()
+                                    await request_ctx.note(self._SCHEMA_FAILED_NOTE)
+                                    conversation_ended = True
+                                elif stop_reason:
+                                    # Only a missing stop_reason is a truncated stream worth resending.
+                                    logger.warning(f"Unknown stop_reason '{stop_reason}', ending the turn")
+                                    tool_use_state.cancel_running()
+                                    conversation_ended = True
 
                             # ---------------------------------------------------------
                             # EVENT: message_stop
@@ -1213,46 +1276,17 @@ class PipeOrchestratorMethods:
                             # Hard limit reached - this shouldn't happen as we check above, but safety first
                             break
                         elif remaining == 1:
-                            # Only 1 call left - warn Claude this is the final chance
+                            # Only 1 call left (Claude reads it in the last tool result)
                             await status.activity(
                                 f"⚠️ Final tool call available ({current_function_calls}/{max_function_calls} used)"
                             )
                             await asyncio.sleep(0.05)
-
-                            # Add system message to warn Claude
-                            # Skip when programmatic tool calling is active - only tool_result blocks allowed
-                            if not self.valves.ENABLE_PROGRAMMATIC_TOOL_CALLING:
-                                payload_for_stream["messages"].append(
-                                    {
-                                        "role": "user",
-                                        "content": [
-                                            {
-                                                "type": "text",
-                                                "text": f"⚠️ SYSTEM WARNING: Tool call limit nearly reached ({current_function_calls}/{max_function_calls} used). You have 1 tool call remaining. After the next tool use, the conversation will be automatically terminated. Please provide a comprehensive text response instead of calling more tools, and suggest the user continue manually if needed.",
-                                            }
-                                        ],
-                                    }
-                                )
                         elif remaining <= 5:
-                            # Approaching limit - inform both user and Claude
+                            # Approaching limit
                             await status.activity(
                                 f"⚠️ {remaining} tool call(s) remaining ({current_function_calls}/{max_function_calls} used)"
                             )
                             await asyncio.sleep(0.05)
-
-                            # Notify Claude about remaining calls so it can plan accordingly
-                            if not self.valves.ENABLE_PROGRAMMATIC_TOOL_CALLING:
-                                payload_for_stream["messages"].append(
-                                    {
-                                        "role": "user",
-                                        "content": [
-                                            {
-                                                "type": "text",
-                                                "text": f"[SYSTEM: {remaining} tool call(s) remaining out of {max_function_calls}. Plan your remaining tool calls carefully.]",
-                                            }
-                                        ],
-                                    }
-                                )
 
                         has_pending_tool_calls = False
                         tool_calls = []
@@ -1285,6 +1319,9 @@ class PipeOrchestratorMethods:
                             )
                         has_pending_tool_calls = False
                         sdk_final_message = None
+                        # The forced web search ran before the pause; do not force another one.
+                        if (payload_for_stream.get("tool_choice") or {}).get("type") in ("tool", "any"):
+                            payload_for_stream.pop("tool_choice")
                         text_state.reset_for_iteration()
                         continue
 
@@ -1301,7 +1338,7 @@ class PipeOrchestratorMethods:
                                 [getattr(b, "type", "?") for b in getattr(sdk_final_message, "content", [])]
                                 if sdk_final_message else []
                             )
-                            # `final_message` is cleared below but the diagnostics
+                            # The attempt's text is dropped below but the diagnostics
                             # records are not — the retried call adds a second
                             # record for the same turn. Log both counts so a
                             # doubled diagnostics block can be attributed to the
@@ -1311,24 +1348,15 @@ class PipeOrchestratorMethods:
                                 f"SDK blocks: {sdk_block_types}. "
                                 f"iter={tool_loop_iteration} "
                                 f"diag_records={len(cache_diagnostics_records)} "
-                                f"discarding {len(final_text())} char(s) of accumulated text. "
+                                f"discarding {len(final_text()) - len(attempt_text)} char(s) of accumulated text. "
                                 f"Auto-retrying ({retry_attempts}/{self.valves.MAX_RETRIES})..."
                             )
                             await status.activity(
                                 f"⚠️ Stream abgebrochen, Retry ({retry_attempts}/{self.valves.MAX_RETRIES})..."
                             )
-                            # Reset streaming state for retry — clear any partial content
-                            # from this truncated iteration so we get a clean response
-                            final_message.clear()
-                            sdk_final_message = None
-                            text_state.reset_for_retry()
-                            request_ctx.state.thinking.reset_for_retry()
-                            server_tool_state.reset_for_retry()
-                            request_ctx.state.reset_current_block()
                             # payload_for_stream stays unchanged → same messages, same tools
                             # Cache from previous messages is preserved server-side
-                            if request_ctx.items is not None:
-                                request_ctx.items.rollback()
+                            await discard_attempt()
                             continue
                         else:
                             logger.error(
@@ -1360,42 +1388,53 @@ class PipeOrchestratorMethods:
                     if message_thread.threaded and isinstance(e, (BadRequestError, NotFoundError)):
                         logger.warning(f"[THREAD] threaded request rejected, sending the full conversation: {e}")
                         message_thread.disable()
-                        if request_ctx.items is not None:
-                            request_ctx.items.rollback()
+                        await discard_attempt()
                         continue
-                    # Opus 5.5 binds replayed thinking blocks to the prefix they
-                    # were produced with. OpenWebUI edits that prefix (tool
-                    # toggles, system prompt), and accounts created after
-                    # 2026-08-31 get a 400 for it. Retry once with drop_block:
-                    # the stale reasoning is lost, the turn goes through. Not sent
-                    # up front because on older accounts it would opt in to the
-                    # check and drop reasoning the model could otherwise read.
+                    # Replayed thinking blocks are bound to the prefix they were
+                    # produced with, and OpenWebUI edits that prefix (tool toggles,
+                    # system prompt). Models with prefix_check_enforced carry
+                    # drop_block from the start; the others can answer with a 400
+                    # (accounts created after 2026-08-31). Retry once: the stale
+                    # reasoning is lost, the turn goes through. With thinking off
+                    # block_binding is a 400 itself, so the blocks come out here.
                     # ponytail: retried per turn, not remembered per chat; one
                     # fast unbilled 400 per affected turn.
-                    _thinking_cfg = payload_for_stream.get("thinking")
-                    if (
-                        isinstance(e, BadRequestError)
-                        and "bound to a different conversation" in str(e)
-                        and isinstance(_thinking_cfg, dict)
-                        and "block_binding" not in _thinking_cfg
-                        # between_tools accepts no other thinking field
-                        and _thinking_cfg.get("type") != "between_tools"
-                    ):
-                        logger.warning(
-                            "[THINKING-BINDING] prompt prefix changed since earlier thinking "
-                            "blocks were produced; retrying with prefix_mismatch_behavior=drop_block"
-                        )
-                        payload_for_stream["thinking"] = {
-                            **_thinking_cfg,
-                            "block_binding": {"prefix_mismatch_behavior": "drop_block"},
-                        }
-                        _betas = list(payload_for_stream.get("betas") or [])
-                        if "thinking-binding-controls-2026-08-01" not in _betas:
-                            _betas.append("thinking-binding-controls-2026-08-01")
-                        payload_for_stream["betas"] = _betas
-                        if request_ctx.items is not None:
-                            request_ctx.items.rollback()
-                        continue
+                    if isinstance(e, BadRequestError) and "bound to a different conversation" in str(e):
+                        _thinking_cfg = payload_for_stream.get("thinking")
+                        # No field sent, but the model thought: adaptive is its default.
+                        if _thinking_cfg is None and self.get_model_info(payload_for_stream["model"]).get(
+                            "supports_adaptive_thinking"
+                        ):
+                            _thinking_cfg = {"type": "adaptive"}
+                        if (_thinking_cfg or {}).get("type") in ("adaptive", "enabled"):
+                            if "block_binding" not in _thinking_cfg:
+                                logger.warning(
+                                    "[THINKING-BINDING] prompt prefix changed since earlier thinking "
+                                    "blocks were produced; retrying with prefix_mismatch_behavior=drop_block"
+                                )
+                                payload_for_stream["thinking"] = {
+                                    **_thinking_cfg,
+                                    "block_binding": {"prefix_mismatch_behavior": "drop_block"},
+                                }
+                                _betas = list(payload_for_stream.get("betas") or [])
+                                if "thinking-binding-controls-2026-08-01" not in _betas:
+                                    _betas.append("thinking-binding-controls-2026-08-01")
+                                payload_for_stream["betas"] = _betas
+                                await discard_attempt()
+                                continue
+                        else:
+                            _messages = payload_for_stream["messages"]
+                            _history = self._without_thinking(_messages[:items_base])
+                            _kept = _history + self._without_thinking(_messages[items_base:])
+                            if _kept != _messages:
+                                logger.warning(
+                                    "[THINKING-BINDING] prompt prefix changed and thinking is off; "
+                                    "retrying without the replayed thinking blocks"
+                                )
+                                payload_for_stream["messages"] = _kept
+                                items_base = len(_history)
+                                await discard_attempt()
+                                continue
                     # An org admin can switch web fetch off in the Claude Console;
                     # every request that still carries the tool then 400s ("web
                     # fetch is not enabled"). Drop the tool and answer without it.
@@ -1405,8 +1444,10 @@ class PipeOrchestratorMethods:
                     _tools = payload_for_stream.get("tools") or []
                     if (
                         isinstance(e, BadRequestError)
-                        and "not enabled" in _err
-                        and ("web fetch" in _err or "web_fetch" in _err)
+                        and (
+                            getattr(e, "error_code", None) == "organization_url_fetch_disabled"
+                            or ("not enabled" in _err and ("web fetch" in _err or "web_fetch" in _err))
+                        )
                         and any(t.get("name") == "web_fetch" for t in _tools)
                     ):
                         logger.warning(f"[WEB-FETCH] disabled for this organization, retrying without it: {e}")
@@ -1415,12 +1456,12 @@ class PipeOrchestratorMethods:
                             payload_for_stream.pop("tools")
                             payload_for_stream.pop("tool_choice", None)
                         await status.notification(
-                            "Web fetch is turned off for this Anthropic organization - "
-                            "answering without it. Turn off the WEB_FETCH valve to skip this retry.",
+                            "Fetching URLs is turned off for this Anthropic organization - answering "
+                            "without web fetch. An organization admin can allow it in the Claude Console; "
+                            "with the WEB_FETCH valve off the pipe no longer asks for it.",
                             type="warning",
                         )
-                        if request_ctx.items is not None:
-                            request_ctx.items.rollback()
+                        await discard_attempt()
                         continue
                     # Fast mode rate-limited (or not enabled for the org, limit 0):
                     # retry at standard speed as the fast-mode docs recommend. The
@@ -1438,8 +1479,7 @@ class PipeOrchestratorMethods:
                             "falling back to standard speed.",
                             type="warning",
                         )
-                        if request_ctx.items is not None:
-                            request_ctx.items.rollback()
+                        await discard_attempt()
                         continue
                     # Finalize any open live code_exec block before handling error, so it
                     # does not stay stuck mid-render behind the error message.
@@ -1451,8 +1491,7 @@ class PipeOrchestratorMethods:
                         request_ctx=request_ctx,
                     )
                     if should_retry:
-                        if request_ctx.items is not None:
-                            request_ctx.items.rollback()
+                        await discard_attempt()
                         continue
                     if response_suffix:
                         if request_ctx.items is not None:
@@ -1503,6 +1542,8 @@ class PipeOrchestratorMethods:
         # ---------------------------------------------------------
 
         final_status = "✅ Response Complete"
+        if total_usage and __owui_model__ != body.get("model"):
+            total_usage["model"] = body["model"].split("/")[-1]  # what a "newest" entry ran
         # ============ Cost Estimate ============
         # Stored as public keys so they travel with the usage dict: OpenWebUI
         # renders every key of `message.usage` in the message info tooltip and
@@ -1779,7 +1820,7 @@ class PipeOrchestratorMethods:
                 "id": f"chatcmpl-{run_id}",
                 "object": "chat.completion",
                 "created": int(time.time()),
-                "model": body.get("model", ""),
+                "model": __owui_model__ or "",
                 "choices": [
                     {
                         "index": 0,

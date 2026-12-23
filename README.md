@@ -1,18 +1,18 @@
 # 🚀 Anthropic API Manifold Pipe for Open WebUI
 
-> Near-complete Anthropic Messages API parity for OpenWebUI — model auto-discovery, native streaming, citations, web search/fetch, code execution, Files API, Agent Skills, prompt caching, context editing, compaction, and programmatic tool calling.
+> Near-complete Anthropic Messages API parity for OpenWebUI — model auto-discovery, native streaming, citations, web search/fetch, code execution, Files API, Agent Skills, prompt caching, compaction, and programmatic tool calling.
 
 ---
 
 ## 📌 Current status
 
-- **Current pipe version:** `0.11.2`
-- **Recommended OpenWebUI:** `0.12.2+` (answers stream as native output items; older versions from `0.9.0+` keep the text path)
-- **Minimum practical OpenWebUI for good UX:** `0.8.11+`
-- **Requirements:** `pydantic>=2.0.0`, `anthropic~=2.7`, `pillow-heif>=0.18.0`
+- **Current pipe version:** `0.12.0`
+- **Security:** `0.12.0` closes two security holes. All older versions are affected, please update (see [changelog](#v0120))
+- **Recommended OpenWebUI:** `0.12.2` or newer. Works from `0.9.0`, see [Compatibility](#-openwebui-compatibility-notes)
+- **Requirements:** `pydantic>=2.0.0`, `anthropic~=2.7`, `pillow-heif>=0.18.0` (OpenWebUI installs them)
 - **Anthropic API version:** `2026-10-21`
-- **Model list and capabilities are fetched dynamically** from Anthropic's Models API (`max_input_tokens`, `max_tokens`, thinking/effort support, compaction support, etc.)
-- **Current Anthropic model docs focus on:** `Claude Fable 5.2`, `Claude Opus 5.5`, `Claude Sonnet 5.5`, `Claude Haiku 5.5`
+- **Models:** read from Anthropic's Models API, with their limits and features. Current ones: `Claude Fable 5.2`, `Claude Opus 5.6`, `Claude Sonnet 5.6`, `Claude Haiku 5.5`
+- **New here?** Start with the [step-by-step setup](#-setup)
 
 This pipe targets the **Anthropic Messages API** directly through the official **Anthropic Python SDK** and keeps the OpenWebUI experience close to Anthropic-native behavior while still playing nicely with OpenWebUI models, tools, filters, files, notes, channels, and task generation.
 
@@ -22,94 +22,213 @@ This pipe targets the **Anthropic Messages API** directly through the official *
 
 | Area | What you get |
 |------|---------------|
-| **Models & capabilities** | Auto-discovered Claude models, capability parsing from Anthropic's Models API, no hardcoded model tables to babysit |
+| **Models & capabilities** | Auto-discovered Claude models, a filter for the list, optional "newest" entries, capability parsing from Anthropic's Models API, no hardcoded model tables to babysit |
 | **Streaming UX** | SDK-based streaming, grouped reasoning/tool/code blocks, rich tool result rendering via OpenWebUI's `process_tool_result()` |
-| **Reasoning controls** | Extended thinking, adaptive thinking where supported, interleaved thinking, `thinking.display="omitted"`, effort levels including `xhigh` |
+| **Reasoning controls** | Extended thinking, adaptive thinking where supported, interleaved thinking, `thinking.display="omitted"`, effort levels up to `max`, selectable in the chat input |
 | **Web tooling** | Native `web_search` + `web_fetch`, citations, location-aware searches, optional dynamic filtering on supported models |
 | **Execution** | Anthropic code execution, persistent container reuse across turns, unified code/tool/output display, programmatic tool calling |
 | **Files** | Native PDF upload, Anthropic Files API upload/download, file persistence markers, code-exec file roundtrips |
 | **Skills** | Prebuilt and custom Agent Skills, skill validation, API-side skill support via Files API + code execution |
-| **Context efficiency** | Prompt caching, optional 1-hour cache TTL, token/cache stats, context editing, compaction, tool search, Advisor sub-inference |
+| **Context efficiency** | Prompt caching, optional 1-hour cache TTL, token/cache stats, compaction, tool search, Advisor sub-inference |
 | **OpenWebUI integration** | Notes, channels, task generation, built-in tools, MCP tools, sub-agents, tool approval, toggle filters; OpenWebUI's Web Search / Code Interpreter buttons switch on the Anthropic tools |
 
 ---
 
-## 📦 Installation
+## 📦 Setup
 
-### Option 1: Install from OpenWebUI Community
+The menu names and screenshots are from OpenWebUI `0.14.3`. On `0.13` and older, the same pages are under **Admin Panel** → **Functions** and **Admin Panel** → **Settings** → **Models**.
 
-| Component | Link |
-|-----------|------|
-| **Main Pipe** | [anthropic_pipe](https://openwebui.com/f/podden/anthropic_pipe) |
-| **Thinking Toggle** | [anthropic_pipe_thinking_toggle](https://openwebui.com/f/podden/anthropic_pipe_thinking_toggle) |
-| **Web Search Toggle** | [anthropic_web_search_toggle](https://openwebui.com/f/podden/anthropic_web_search_toggle) |
-| **Code Execution Toggle** | [anthropic_pipe_code_execution_toggle](https://openwebui.com/f/podden/anthropic_pipe_code_execution_toggle) |
-| **Files API Toggle** | [anthropic_pipe_files_toggle](https://openwebui.com/f/podden/anthropic_pipe_files_toggle) |
-| **Companion Filter** | [anthropic_manifold_companion](https://openwebui.com/f/podden/anthropic_manifold_companion) |
+1. [What you need](#1-what-you-need)
+2. [Install the pipe](#2-install-the-pipe)
+3. [Choose your models](#3-choose-your-models)
+4. [Add the toggle filters](#4-add-the-toggle-filters)
+5. [Set up a model](#5-set-up-a-model)
+6. [First chat](#6-first-chat)
+7. [Troubleshooting](#7-troubleshooting)
 
-### Option 2: Manual installation
+### 1. What you need
 
-1. Open **Admin Settings** → **Functions** → **+ New Function**
-2. Paste the source of [`anthropic_pipe.py`](anthropic_pipe.py) from this repo — or [`anthropic_pipe.min.py`](anthropic_pipe.min.py), the same pipe with comments and docstrings stripped (~28% smaller, quicker to paste)
-3. Repeat for the toggle filters you want to use (`anthropic_pipe_thinking_toggle.py`, `anthropic_pipe_web_search_toggle.py`, `anthropic_pipe_code_execution_toggle.py`, `anthropic_pipe_files_toggle.py`, `anthropic_pipe_fast_toggle.py`)
-4. Set the admin valves described below (at least `ANTHROPIC_API_KEY`, or the `ANTHROPIC_API_KEY` environment variable)
-5. The **Companion Filter** is only needed if a model runs with Function Calling **`Legacy`** (see below)
+- An Anthropic API key from the [Claude Console](https://platform.claude.com/). API usage is billed separately from a Claude subscription.
+- OpenWebUI `0.12.2` or newer. The pipe works from `0.9.0`, with limits (see [Compatibility](#-openwebui-compatibility-notes)).
+- An admin account in OpenWebUI. Only admins can install functions.
+- A fixed `WEBUI_SECRET_KEY` for your OpenWebUI server. The pipe uses it to store the API key encrypted (see [API key storage](#-api-key-storage)) and to keep the code containers of your users apart. If you do not set it yourself, OpenWebUI usually creates one, but with Docker you can get a new one when the container is recreated. You then have to enter the API key again.
 
-### Recommended OpenWebUI model configuration
+OpenWebUI installs the Python packages the pipe needs by itself. The server needs internet access for that, and the first save can take a minute.
 
-For each Claude model in **Admin Settings → Models**:
+### 2. Install the pipe
 
-1. Set **Function Calling** to **`Native`** (the default since OpenWebUI 0.10)
-2. Attach the toggle filters you want available for that model
-3. Use the model's **Builtin Tools** switches to decide what the model may use. **Web Search** off: no Anthropic web search and no web fetch for this model, whatever the valves say. **Code Interpreter** off: no code execution on request (Files API uploads and programmatic tool calling still turn it on, they need it)
-4. OpenWebUI's **Web Search** and **Code Interpreter** buttons in the chat input work without any filter: with `WEB_SEARCH` / `CODE_EXECUTION` on, they switch on Anthropic's tools instead of OpenWebUI's
-5. Attach the **Companion Filter** only to models with Function Calling **`Legacy`**: there OpenWebUI would run its own search and code-interpreter prompt before the pipe sees the request, and the filter switches those off
-6. If you plan to use **Skills** or **Files API** workflows heavily, prefer models with strong tool and code-exec support (today that usually means **Opus 5.5** or **Sonnet 5.5**)
+**Open the functions page.** Click your avatar at the bottom left (1), then **Settings** (2).
 
-### Which tool runs when
+<img src="docs/images/01-open-settings.png" width="254" alt="User menu of OpenWebUI. Marker 1 is on the avatar, marker 2 on the Settings entry.">
 
-OpenWebUI brings its own built-in tools (`search_web`, `fetch_url`, `execute_code`) and its own Tool Search. The pipe offers Claude only one of each pair:
+Scroll down in the left column to **Functions** (1). Click the small arrow next to **+** (2) and choose **Import from URL** (3).
 
-| Feature | Anthropic tool when | Otherwise |
-|---------|--------------------|-----------|
-| Web search | `WEB_SEARCH` on (or the Web Search Toggle) **and** the model's Web Search switch on → `web_search`, OpenWebUI's `search_web` is dropped. The Web Search button forces a search for that message | OpenWebUI's `search_web`, if its Web Search button is on |
-| Fetch a URL | `WEB_FETCH` on **and** the model's Web Search switch on → `web_fetch`, `fetch_url` is dropped | OpenWebUI's `fetch_url` |
-| Code | Code Interpreter button (with `CODE_EXECUTION` on), Code Execution Toggle, Files API uploads or programmatic tool calling → `code_execution`, `execute_code` is dropped. Button and toggle need the model's Code Interpreter switch | OpenWebUI's `execute_code`, if its Code Interpreter button is on and `CODE_EXECUTION` is off |
-| Tool Search | `ENABLE_TOOL_SEARCH` on → Claude's native tool search (off under programmatic tool calling on models that support it) | OpenWebUI's Tool Search if enabled in Admin → Interface, otherwise all tools loaded |
+![Functions page. Marker 1 is on Functions in the left column, marker 2 on the arrow next to the plus button, marker 3 on Import from URL.](docs/images/02-functions-menu.png)
 
-### Setup by OpenWebUI version
+**Import the file.** Paste this address (1) and click **Import** (2):
 
-| OpenWebUI | Function Calling | Companion Filter | Worth setting up |
-|-----------|------------------|------------------|------------------|
-| `0.8.11` – `0.9.x` | **Native**. Unset meant the prompt-based mode there, which bypasses the pipe's tool loop; the pipe switches the model to Native on the first request with tools and asks you to re-run it | Not needed with Native. Before `0.8.2` OpenWebUI added its code-interpreter prompt even with Native: attach it there | Toggle filters, the model's Builtin Tools switches (since `0.8.0`). Answers use the text path |
-| `0.10` – `0.12.1` | Native is the default | Only for models set to **Legacy** | `ENABLE_VALVE_ENCRYPTION=true` if you want OpenWebUI to encrypt valves itself (otherwise the pipe encrypts the API key). Tool approval from `0.11.1`, OpenWebUI's Context Compaction from `0.11.3` (the pipe's `ENABLE_COMPACTION` steps aside on chats it summarized) |
-| `0.12.2` – `0.12.x` | Native | Only for Legacy | Answers stream as output items (recommended minimum). From `0.12.3` OpenWebUI has its own Tool Search: `ENABLE_TOOL_SEARCH` on uses Claude's instead, off uses OpenWebUI's |
-| `0.13+` | Native | Only for Legacy | Tool Call Labels and the "Auto" tool permission mode work with the pipe's tool calls; `call_tool` batches from `0.13.1` |
+```
+https://github.com/Podden/openwebui_anthropic_api_manifold_pipe/blob/main/anthropic_pipe.py
+```
 
-Toggle filters, by need:
+<img src="docs/images/03-import-from-url.png" width="478" alt="Import dialog. Marker 1 is on the URL field, marker 2 on the Import button.">
 
-| Toggle | Use it when |
-|--------|-------------|
-| **Thinking**, **Fast Mode**, **Files API** | Any version: per-message switches for things OpenWebUI has no button for |
-| **Web Search** | Only if `WEB_SEARCH` is off and you want Anthropic search for single messages. With the valve on, OpenWebUI's own Web Search button does the same |
-| **Code Execution** | Only if `CODE_EXECUTION` is off and you want Anthropic code execution for single messages. With the valve on, OpenWebUI's Code Interpreter button does the same |
+**Save it.** The editor opens with the code. Name, ID and description are filled in; the description (1) must not be empty. Click **Save & Create** (2) and confirm the warning about running code.
 
-Both the Web Search and the Code Execution toggle respect the model's Builtin Tools switches: with the switch off they do nothing.
+The **Filter** box at the top right does not matter. OpenWebUI recognises the pipe from the code.
 
-A chat that started with another model can carry that model's calls to `search_web` or OpenWebUI's `call_tool`. If Claude repeats such a call, the pipe answers with the tool to use instead (for example "Use the 'web_search' tool instead") rather than a dead-end error.
+![Function editor with the pipe code. Marker 1 is on the description field, marker 2 on Save & Create.](docs/images/04-save-function.png)
+
+> **Other ways to install**
+> - **Paste the code:** click **+** and replace the example code with the content of [`anthropic_pipe.py`](anthropic_pipe.py) or [`anthropic_pipe.min.py`](anthropic_pipe.min.py) (same pipe without comments, smaller). OpenWebUI suggests the ID `anthropic_api_integration`. Change it to `anthropic_pipe`, the ID that the import uses. Type a description and save.
+> - **From openwebui.com:** open [anthropic_pipe](https://openwebui.com/f/podden/anthropic_pipe) and click **Get function**. This needs an openwebui.com account.
+>
+> The function ID becomes part of every model ID, so use `anthropic_pipe` whichever way you install. If you reinstall the pipe under another ID, OpenWebUI treats all models as new and their settings are gone. If your pipe already runs under another ID, keep that one. To update, open the installed function, replace the code and save.
+
+**Set the API key.** The pipe is now in the list, switched off. Click the gear (1).
+
+![Row of the pipe in the functions list. Marker 1 is on the gear, marker 2 on the switch.](docs/images/06-switch-on.png)
+
+Settings of a function are called valves. Each valve shows **Default** until you change it. Click **Default** next to **Anthropic Api Key**; it changes to **Custom** (1) and a field opens. Paste your key (2), scroll down and click **Save**.
+
+<img src="docs/images/05-api-key.png" width="480" alt="Valves dialog with an empty Anthropic Api Key field. Marker 1 is on the Custom button, marker 2 on the empty field.">
+
+When you open the valves again, the field shows a long text that starts with `encrypted:`. That is your key in encrypted form. Leave it as it is.
+
+If the server has the environment variable `ANTHROPIC_API_KEY`, the pipe uses it and you can leave this valve on **Default**.
+
+**Switch it on.** Close the dialog and click the switch in the row of the pipe (2). The Claude models are now in the model list of the chat.
+
+### 3. Choose your models
+
+The pipe reads the model list from Anthropic. Without further settings you see every model your key can use. Two valves change that. Open the gear of the pipe again. For each valve, click **Default** first, then fill in the field or turn on the switch. Click **Save** at the bottom when you are done. The dialog writes valve names with spaces: `MODEL_FILTER` is **Model Filter** there.
+
+<img src="docs/images/07-model-valves.png" width="480" alt="Valves dialog. Marker 1 is on the Model Filter field, marker 2 on the switch of Newest Models.">
+
+**`MODEL_FILTER`** (1) limits the list. Write model IDs or patterns, separated by commas. `*` stands for any text, `!` in front hides matches.
+
+| `MODEL_FILTER` | You see |
+|---|---|
+| empty | All models |
+| `!claude-*-4-*` | All models except the 4.x generation |
+| `claude-opus-*, claude-haiku-5-5` | All Opus models and Haiku 5.5 |
+| `*-newest` | Only the "newest" entries (needs `NEWEST_MODELS`) |
+
+A hidden model is gone from OpenWebUI completely. Workspace models based on it stop working until you list it again. If you open an old chat that used it, OpenWebUI may pick another model from your list, so check the model name before you send.
+
+**`NEWEST_MODELS`** (2) adds one entry each for Opus, Sonnet, Haiku and Fable, for example **Claude Opus (newest)**. The entry always runs the newest model of its family.
+
+<img src="docs/images/08-newest-models.png" width="330" alt="Model list of the chat, searched for the word newest, with the entries Claude Opus, Haiku, Fable and Sonnet, each marked newest.">
+
+- **Good for:** you set icon, filters, access and position once, and they stay when a new model comes out.
+- **Downside:** behaviour and price can change on the day Anthropic releases a model, without you doing anything. If you need the same results or a fixed price, use the entry with a version number.
+
+The pipe caches the model list for 24 hours (`MODEL_CACHE_TTL_MINUTES`). A new model can take that long to appear.
+
+### 4. Add the toggle filters
+
+Toggle filters are small extra functions. They add switches to the chat input. All of them are optional. Most people want **Effort**.
+
+| Filter | What it does | File for "Import from URL" |
+|---|---|---|
+| **Effort** | Turns thinking on, with an effort level you choose | [`anthropic_pipe_effort_toggle.py`](https://github.com/Podden/openwebui_anthropic_api_manifold_pipe/blob/main/anthropic_pipe_effort_toggle.py) |
+| **Thinking** | Turns thinking on, with the effort from your user valves | [`anthropic_pipe_thinking_toggle.py`](https://github.com/Podden/openwebui_anthropic_api_manifold_pipe/blob/main/anthropic_pipe_thinking_toggle.py) |
+| **Fast Mode** | Faster answers at a higher price (Fable 5.2, Opus 5.5, Opus 5) | [`anthropic_pipe_fast_toggle.py`](https://github.com/Podden/openwebui_anthropic_api_manifold_pipe/blob/main/anthropic_pipe_fast_toggle.py) |
+| **Files API** | Uploads every attached file (except images) to Anthropic for code execution and Skills. Claude reads the files there; their text is not sent as well | [`anthropic_pipe_files_toggle.py`](https://github.com/Podden/openwebui_anthropic_api_manifold_pipe/blob/main/anthropic_pipe_files_toggle.py) |
+| **Web Search** | Only useful if you switch the valve `WEB_SEARCH` off | [`anthropic_pipe_web_search_toggle.py`](https://github.com/Podden/openwebui_anthropic_api_manifold_pipe/blob/main/anthropic_pipe_web_search_toggle.py) |
+| **Code Execution** | Only useful if you switch the valve `CODE_EXECUTION` off | [`anthropic_pipe_code_execution_toggle.py`](https://github.com/Podden/openwebui_anthropic_api_manifold_pipe/blob/main/anthropic_pipe_code_execution_toggle.py) |
+
+**Install** a filter the same way as the pipe: **Import from URL**, paste the address of the file, **Import**, **Save & Create**, confirm. Then switch it on in the list (1). Filters need no API key.
+
+![Functions list with three filters, all switched on. Marker 1 is on the switch of the first filter.](docs/images/09-filters.png)
+
+**Attach** it to a model. A filter does nothing until a model uses it. In **Settings**, open **Models** in the left column and click the pencil of the model (1).
+
+![Models page. Marker 1 is on the pencil of Claude Haiku 5.5.](docs/images/10-model-list.png)
+
+Click **Filters** (2) and choose the filters (3). To have a filter on in every new chat, switch on **Start enabled in new chats** below it (4). Click **Done**, then **Save & Update** at the bottom right.
+
+![Model page with the filter list open. Marker 2 is on Filters, marker 3 on Anthropic Effort, marker 4 on the switch Start enabled in new chats.](docs/images/11-attach-filter.png)
+
+To offer a filter on every model at once, click **…** in its row on the functions page and switch on **Global**. It then also shows up on models that are not from Anthropic, where it has no use.
+
+### 5. Set up a model
+
+Stay on the page of the model (**Settings** → **Models** → pencil). Click **Advanced Params** and **Builtin Tools** to open them.
+
+![Model page. Marker 1 is on the icon, marker 2 on Function Calling, marker 3 on the Web Search and Code Interpreter switches, marker 4 on the Access button.](docs/images/12-model-settings.png)
+
+1. **Icon:** click the picture to upload your own.
+2. **Function Calling:** leave it on **Default**, which means **Native** since OpenWebUI `0.10`. The pipe needs Native. With **Legacy** you also need the [Companion Filter](#toggle-filters--companion-filter).
+3. **Builtin Tools:** decide what the model may use.
+   - **Web Search** off: Claude can neither search the web nor open web pages.
+   - **Code Interpreter** off: no code execution on request.
+4. **Access:** new models are **Private**, so only admins see them. Click **Access** and choose **Public**, or add single users and groups. This is saved at once.
+
+Click **Save & Update** for everything except Access.
+
+**Web Search is missing from the list?** Then web search is off in OpenWebUI. Open **Settings** → **Web Search** and switch on **Web Search**. OpenWebUI insists on a search engine, but Claude models do not use it: with the valve `WEB_SEARCH` on, Anthropic does the search. Choose **DDGS**. If it is greyed out (slim image), choose **searxng** and enter any address, for example `http://unused.invalid`. Models from other providers then have no working web search. Click **Save**, then **Save** again in the dialog. This also adds the Web Search switch to the chat input.
+
+### 6. First chat
+
+Open a new chat, choose a Claude model and send a message.
+
+**Switches.** Click **+** in the chat input (1). Your filters are in this menu, together with OpenWebUI's own **Web Search** and **Code Interpreter**. For Claude models these two use the Anthropic tools. **Web Search** forces a search when thinking is off and the model allows it. Otherwise Claude decides whether to search.
+
+<img src="docs/images/13-chat-menu.png" width="296" alt="Plus menu of the chat input with Anthropic Effort switched on. Marker 1 is on the plus button, marker 2 on the sliders icon next to Anthropic Effort.">
+
+**Effort level.** Effort is how long Claude thinks. More effort takes longer and costs more. Click the sliders icon next to **Anthropic Effort** (2). In the dialog, click **Default**, choose a level (1) and save (2). It stays until you change it. The filter starts with `medium`.
+
+<img src="docs/images/14-effort-level.png" width="480" alt="Valves dialog of the effort filter. Marker 1 is on the level, marker 2 on Save.">
+
+**Effort without the filter.** Click the sliders icon on the right of the model name (1), open **Advanced Params**, type `Reasoning Effort` into **Add parameter**, choose it (2) and enter `low`, `medium`, `high`, `xhigh` or `max`.
+
+<img src="docs/images/15-reasoning-effort.png" width="380" alt="Chat controls with Advanced Params open. Marker 1 is on the sliders icon, marker 2 on the Reasoning Effort field set to high.">
+
+This sets the level but does not turn thinking on. Turn thinking on as well, with the Thinking filter or the user valve `ENABLE_THINKING`. Otherwise the pipe lowers the level on many models (details in [Important behavior notes](#important-behavior-notes)). If the Effort filter is on, its level wins.
+
+**OpenWebUI's own effort choice does not work here.** The **Model controls** section on the model page lets admins offer presets in the chat. OpenWebUI does not show them for models that come from a pipe. Use the filter instead.
+
+**Your own settings.** The sliders icon next to **+** opens your user valves: your own API key, how thinking is shown, token count, cost and more. See [UserValves](#uservalves-per-user).
+
+This is what an answer with web search looks like:
+
+![Chat with Claude Haiku 5.5. Above the answer it says Searched 9 sites, below it is a source.](docs/images/16-web-search.png)
+
+### 7. Troubleshooting
+
+| What you see | Cause and fix |
+|---|---|
+| No Claude models in the list | The pipe is switched off, or the API key is missing or wrong. Check the switch and the valve `ANTHROPIC_API_KEY` |
+| Only admins see the models | New models are private. Set **Access** ([step 5](#5-set-up-a-model)) |
+| `Error: No API key configured` | Set `ANTHROPIC_API_KEY` in the valves of the pipe, or in your own user valves |
+| `Error: API key issues` with `401` and `invalid x-api-key` | The key is wrong or was deleted. Create a new one in the Claude Console and paste it into the valve |
+| The pipe says the stored API key could not be decrypted | `WEBUI_SECRET_KEY` has changed since you saved the key. Enter the key again |
+| **Save & Create** does nothing | The description is empty. Type any text |
+| A filter is not in the **+** menu | It is switched off, or not attached to this model ([step 4](#4-add-the-toggle-filters)) |
+| No **Web Search** in the **+** menu | Web search is off in OpenWebUI ([step 5](#5-set-up-a-model)), or off for this model |
+| `Model not found`, or a chat suddenly uses another model | `MODEL_FILTER` hides the model, or the pipe was reinstalled under another ID |
+| A new Claude model is missing | The model list is cached for 24 hours. Set `MODEL_CACHE_TTL_MINUTES` to `0`, reload the page, then set it back |
+| Effort seems to have no effect | Thinking is off ([step 6](#6-first-chat)) |
+| `... was not sent to Claude: you do not have access to it.` | The file belongs to another user and is not shared with you. Upload it yourself or ask the owner to share it |
+| `... could not be uploaded to Anthropic` | The upload in Files API mode failed. The reason is in the message |
+| Claude no longer finds files it created earlier with code execution | The code container is older than 29 days, or `WEBUI_SECRET_KEY` is missing (see [behavior notes](#important-behavior-notes)) |
+
+Still stuck? Open an [issue](https://github.com/Podden/openwebui_anthropic_api_manifold_pipe/issues) with the pipe version, the OpenWebUI version and the error text.
 
 ---
 
 ## 🔌 OpenWebUI compatibility notes
 
-Recent OpenWebUI releases matter for this pipe:
+| OpenWebUI | Status with pipe `0.12.0` |
+|---|---|
+| `0.13.5`, `0.14.0`, `0.14.3` | Tested live |
+| Other versions from `0.12.2` | All features of the pipe, according to a comparison of the OpenWebUI code. Newer OpenWebUI versions add some of their own (list below) |
+| `0.9.0` to `0.12.1` | Works according to the same comparison, but not tested with this version. Answers use the older text path, and old chats are not converted |
+| Older than `0.9.0` | Does not work |
 
-- **0.8.11**
-   - grouped consecutive reasoning/tool blocks into single collapsible summaries
-   - improved tool-call streaming persistence and reasoning spinner behavior
-   - added upstream `WEB_FETCH_MAX_CONTENT_LENGTH` support
-- **0.8.12**
-   - rich embeds from tool calls remain visible outside collapsed groups
+OpenWebUI releases that matter for this pipe:
+
 - **0.9.0**
    - async plugin/backend migration for Tools, Functions, Pipes, Filters, and Actions
    - built-in and MCP tools reach pipes more reliably
@@ -133,8 +252,12 @@ Recent OpenWebUI releases matter for this pipe:
 - **0.13**
    - skill list, memories and attached knowledge arrive as hidden tool results after the user's message; Tool Call Labels and the "Auto" tool permission mode, both honoured by the pipe (0.11.1+)
    - **0.13.1:** `call_tool` takes a batch of calls; the pipe runs each and shows it as its own tool
+- **0.14**
+   - the admin pages for functions and models are part of **Settings**
+   - OpenWebUI removes its file list from the text it reports to pipes. Pipe 0.12.0 handles that, older pipe versions lose the prompt cache in chats with files
+   - new builtin tools and background commands in Open Terminal, both known to pipe 0.12.0
 
-If you fork this pipe or copy code into your own plugin, note that OpenWebUI `0.9.0+` moved DB/model helpers to async. The pipe is already migrated, but custom additions must also follow the async model/helper rules. See the official migration guide: https://docs.openwebui.com/features/extensibility/plugin/migration/to-0.9.0
+If you fork this pipe or copy code into your own plugin, note that OpenWebUI `0.9.0+` moved DB/model helpers to async. The pipe is already migrated, but custom additions must also follow the async model/helper rules. See the OpenWebUI plugin reference: https://docs.openwebui.com/reference/plugins/
 
 ---
 
@@ -147,13 +270,15 @@ If you fork this pipe or copy code into your own plugin, note that OpenWebUI `0.
 | `ANTHROPIC_API_KEY` | `$ANTHROPIC_API_KEY` | Anthropic API key, unless overridden by a per-user key. Falls back to the `ANTHROPIC_API_KEY` environment variable. Stored encrypted, see [below](#-api-key-storage) |
 | `ANTHROPIC_BASE_URL` | `https://api.anthropic.com` | Custom base URL / proxy (Azure, `aws-external-anthropic`, gateways) |
 | `ENABLED_MODELS` | `""` | Comma-separated model IDs to expose. Bypasses `/v1/models` auto-discovery — needed for endpoints without a models API |
+| `MODEL_FILTER` | `""` | Limits the model list. Comma-separated IDs or patterns (`*`, `?`, `[`), upper and lower case are the same; a leading `!` hides matches. Applies to `ENABLED_MODELS` too. Empty shows all models. See [Choose your models](#3-choose-your-models) |
+| `NEWEST_MODELS` | `false` | Adds one entry each for the newest Opus, Sonnet, Haiku and Fable. Behaviour and price change when Anthropic releases a model |
 | `ANTHROPIC_WORKSPACE_ID` | `""` | Experimental: "Claude on AWS" workspace ID, sent as the `anthropic-workspace-id` header |
-| `LEGACY_CHAT_MIGRATION` | `dry-run` | One-time upgrade of chats written before pipe 0.11 to output items. `dry-run` counts and writes `anthropic_pipe_legacy_migration_*.dryrun.json` to OpenWebUI's data directory, `on` converts (one write per chat), `off` skips. Each mode runs once; delete its file to run it again. Turns that carried the cache-diagnostics block or adjacent text blocks miss the prompt cache once |
+| `LEGACY_CHAT_MIGRATION` | `dry-run` | One-time upgrade of chats written before pipe 0.11 to output items. `dry-run` counts and writes `anthropic_pipe_legacy_migration_*.dryrun.json` to OpenWebUI's data directory, `on` converts (one write per chat), `off` skips. Each mode runs once; delete its file to run it again. Skipped on OpenWebUI below `0.12.2`. Turns that carried the cache-diagnostics block or adjacent text blocks miss the prompt cache once |
 | `ENABLE_MESSAGE_THREADS` | `false` | Message threads (beta): inside a tool loop only the new tool results are sent instead of the whole conversation on every request. Anthropic holds the conversation in memory for up to 1 hour (not ZDR-eligible). Not faster at ~25k tokens of context, and after a web search the next request re-writes the search result to the cache (API-side). Not used together with compaction; any thread error falls back to full requests |
 | `ENABLE_FAST_MODE` | `false` | Sends Anthropic's `speed: "fast"` tier on models that support it (Fable 5.2, Opus 5.5 / 5; up to ~2.5x faster, higher cost). Per message: Fast Mode Toggle |
 | `REFUSAL_FALLBACK` | `off` | Retry a safety-refused request server-side: `off`, `default` (Anthropic's per-category recommendation), or a pinned model. Claude API only; skipped for Haiku 5.5, which has no server-side fallback |
 | `ENABLE_INTERLEAVED_THINKING` | `true` | Allows thinking blocks between tool calls where supported |
-| `WEB_SEARCH` | `true` | Anthropic web search replaces OpenWebUI's `search_web` / `fetch_url`. A model whose Web Search builtin tool is switched off cannot search, even with this on. The Web Search button forces a search for that message |
+| `WEB_SEARCH` | `true` | Anthropic web search replaces OpenWebUI's `search_web` / `fetch_url`. A model whose Web Search builtin tool is switched off cannot search, even with this on. The Web Search button forces a search when thinking is off and the model allows it, otherwise Claude decides |
 | `WEB_FETCH` | `true` | Anthropic native URL fetch (replaces `fetch_url`; follows the model's Web Search switch) |
 | `CODE_EXECUTION` | `true` | The Code Interpreter button turns on Anthropic code execution instead of OpenWebUI's `execute_code` (and removes the pyodide note OpenWebUI adds to the system prompt). A model whose Code Interpreter builtin tool is switched off gets neither |
 | `MAX_TOOL_CALLS` | `15` | Maximum Claude → tool → Claude loop count per request |
@@ -165,14 +290,15 @@ If you fork this pipe or copy code into your own plugin, note that OpenWebUI `0.
 | `WEB_SEARCH_USER_CITY / REGION / COUNTRY / TIMEZONE` | `""` | Default search-location hints for Anthropic web search |
 | `ENABLE_PROGRAMMATIC_TOOL_CALLING` | `false` | Allows Claude to call OpenWebUI tools from inside code execution |
 | `ENABLE_BASH_TOOL` | `false` | Experimental: Claude's native `bash_20250124` tool, bridged to Open Terminal's `run_command`. Only activates when `run_command` is present in tools |
-| `BASH_TOOL_TIMEOUT` | `120` | Seconds to wait for an Open Terminal bash command before returning partial output |
+| `BASH_TOOL_TIMEOUT` | `120` | Seconds to wait for an Open Terminal bash command before returning partial output. In a saved chat on OpenWebUI `0.14` or newer at most 300: a command that still runs then goes to the background, and OpenWebUI starts a new reply with its result |
 | `ENABLE_TEXT_EDITOR_TOOL` | `false` | Experimental: Claude's native `text_editor_20250728` (`str_replace_based_edit_tool`), bridged to `write_file` + `replace_file_content` (+ `run_command` fallback for `view`/`insert`). Only activates when both callables are present |
 | `TEXT_EDITOR_MAX_CHARACTERS` | `10000` | Anthropic-side truncation limit for text_editor `view` results |
 | `DATA_RESIDENCY` | `global` | Anthropic `inference_geo` routing: `global` or `us` (`us` costs 1.1x tokens) |
 | `REQUEST_TIMEOUT` | `300` | Anthropic API timeout in seconds |
-| `TOOL_CALL_TIMEOUT` | `30` | Per-tool execution timeout in seconds |
+| `TOOL_CALL_TIMEOUT` | `30` | Per-tool execution timeout in seconds. Does not apply to `ask_user`, `delegate_task` and `run_program`. Open Terminal's `run_command` and `get_process_status` get at least their own `wait` (300 s if none is given, never more than 300 s) plus 15 s |
 | `ENABLE_CACHE_DIAGNOSTICS` | `false` | Logs cache-prefix diffs between turns. Debugging only |
 | `MODEL_CACHE_TTL_MINUTES` | `1440` | How long the discovered model list is cached (`0` = re-fetch on every model list render). Changing API key, base URL, workspace or `ENABLED_MODELS` refreshes immediately regardless |
+| `MODEL_PRICING_OVERRIDES` | `""` | JSON with your own prices in USD per million tokens, for the cost estimate of `SHOW_COST`. Example: `{"claude-sonnet-5": {"input": 3, "output": 15}}` |
 
 #### `CACHE_CONTROL` options
 
@@ -189,26 +315,27 @@ If you fork this pipe or copy code into your own plugin, note that OpenWebUI `0.
 
 | Valve | Default | Description |
 |-------|---------|-------------|
-| `ANTHROPIC_API_KEY` | `""` | Personal key override for the admin key |
-| `ENABLE_THINKING` | `false` | Enables extended thinking. On models with thinking on by default turning it **off** sends their lowest setting: `disabled` on Opus 5 / Sonnet 5 / Haiku 5.5, `between_tools` on Sonnet 5.5, effort `low` on Opus 5.5 (thinking cannot be turned off there) |
+| `ANTHROPIC_API_KEY` | `""` | Your own key instead of the admin's. All your requests and file uploads then use it |
+| `ENABLE_THINKING` | `false` | Enables extended thinking. On models with thinking on by default turning it **off** sends their lowest setting: `disabled` on Opus 5 / Sonnet 5 / Haiku 5.5, `between_tools` on Sonnet 5.5, effort `low` on Opus 5.5 / 5.6, Sonnet 5.6 and Fable 5.2 (thinking cannot be turned off there) |
 | `THINKING_BUDGET_TOKENS` | `8192` | Manual thinking budget for models that still use `budget_tokens` |
-| `THINKING_DISPLAY` | `omitted` | `summarized` streams summarized thinking, `omitted` hides it for faster time-to-first-text, `updates` (beta) hides reasoning but shows the short progress updates Fable 5 / 5.1, Opus 5.5 and Sonnet 5.5 write before a tool call |
-| `EFFORT` | `high` | `low`, `medium`, `high`, `xhigh`, `max` (clamped by model support; also settable via OpenWebUI's `reasoning_effort`) |
+| `THINKING_DISPLAY` | `omitted` | `summarized` streams summarized thinking, `omitted` hides it for faster time-to-first-text, `updates` (beta) hides reasoning but shows the short progress updates Fable 5 / 5.1, Opus 5.5 / 5.6 and Sonnet 5.5 / 5.6 write before a tool call, `titles` (beta) shows a short title per thinking step in the status line (not for HIPAA-enabled organizations). On Opus 5.6 and Sonnet 5.6 a summary arrives only after the thinking is over, so `titles` is the live view there |
+| `EFFORT` | `high` | `low`, `medium`, `high`, `xhigh`, `max` (clamped by model support). Also settable with the Effort filter or OpenWebUI's Reasoning Effort, see [First chat](#6-first-chat) |
 | `HIDE_BLOCKS` | `[]` | Multiselect: block types to hide from the chat display while still replaying them to the API — `web_search`, `web_fetch`, `tool_search`, `advisor`, `code_execution`, `compaction` |
 | `SHOW_TOKEN_COUNT` | `Off` | `Off`, `On`, or `With Cache` (adds cache read/write tokens and call count) |
+| `SHOW_COST` | `true` | Estimated cost of the turn in USD, from Anthropic's list prices. Shown in the message info, and in the status line when `SHOW_TOKEN_COUNT` is on |
 | `TOOL_RESULT_MAX_TOKENS` | `50000` | Backstop truncation for oversized text tool results (`0` disables). Image blocks are exempt |
 
 #### Search, files, and skills
 
 | Valve | Default | Description |
 |-------|---------|-------------|
-| `USE_PDF_NATIVE_UPLOAD` | `true` | Use native Anthropic PDF documents instead of RAG text extraction |
+| `USE_PDF_NATIVE_UPLOAD` | `true` | Send PDFs as native Anthropic documents instead of extracted text. Applies to files set to "Use Full Document" |
 | `WEB_SEARCH_MAX_USES` | `5` | Maximum native web searches per turn |
 | `WEB_FETCH_MAX_USES` | `5` | Maximum native web fetch calls per turn |
 | `WEB_SEARCH_USER_CITY / REGION / COUNTRY / TIMEZONE` | `""` | Per-user search-location overrides |
 | `ENABLE_DYNAMIC_FILTERING` | `false` | Enables Anthropic dynamic filtering flow for web search/fetch on supported models |
-| `USE_FILES_API` | `false` | Upload chat files to Anthropic Files API for code execution / skills |
-| `SKILLS` | `[]` | Skill IDs such as `pptx`, `xlsx`, `docx`, `pdf`, or custom uploaded skill IDs |
+| `USE_FILES_API` | `false` | Uploads every attached file (except images) to Anthropic's Files API for code execution and Skills. Claude reads the files there; their text is not sent as well. Overrides native PDF upload |
+| `SKILLS` | `[]` | Anthropic Skill IDs such as `pptx`, `xlsx`, `docx`, `pdf`, or custom uploaded skill IDs. Not the same as OpenWebUI's Skills. They need code execution (Code Interpreter button); to work with attached files they also need Files API mode |
 
 #### Tool Search and Advisor
 
@@ -219,39 +346,66 @@ If you fork this pipe or copy code into your own plugin, note that OpenWebUI `0.
 | `TOOL_SEARCH_MAX_DESCRIPTION_LENGTH` | `100` | Tools with longer JSON definitions are deferred for lazy loading |
 | `TOOL_SEARCH_EXCLUDE_TOOLS` | Anthropic server tools + OpenWebUI built-ins + Open Terminal tools | Multiselect: always keep these tools loaded. Tools passed in the request body are never deferred |
 | `ENABLE_ADVISOR_TOOL` | `false` | Enables the Advisor tool (beta `advisor-tool-2026-03-01`). Executor model consults a stronger advisor mid-generation for strategic guidance. Billed at the advisor's rate. |
-| `ADVISOR_MODEL` | `claude-opus-5` | Advisor model, at least as capable as the chat model (Opus 4.6 to 5.5, Sonnet 4.6 / 5 / 5.5, Haiku 5.5, Fable / Mythos 5 to 5.2). `claude-fable-5-2` can advise every model; an invalid pair falls back to the strongest valid advisor |
+| `ADVISOR_MODEL` | `claude-opus-5` | Advisor model, at least as capable as the chat model (Opus 4.6 to 5.6, Sonnet 4.6 / 5 / 5.5 / 5.6, Haiku 5.5, Fable / Mythos 5 to 5.2). `claude-fable-5-2` can advise every model; an invalid pair falls back to the strongest valid advisor |
 | `ADVISOR_MAX_USES` | `0` | Max advisor calls per request (`0` = unlimited). Beyond this, further calls return `advisor_tool_result_error` with `max_uses_exceeded`. |
 | `ADVISOR_CACHING` | `off` | Ephemeral prompt caching for the advisor transcript: `off`, `5m`, or `1h` |
 
-#### Compaction and context editing
+#### Compaction
 
 | Valve | Default | Description |
 |-------|---------|-------------|
 | `ENABLE_COMPACTION` | `false` | Enables Anthropic API compaction where the model supports it. Steps aside on chats OpenWebUI's own Context Compaction has already summarized |
 | `COMPACTION_TRIGGER_TOKENS` | `50000` | Token threshold that triggers compaction |
 | `COMPACTION_INSTRUCTIONS` | `""` | Optional custom compaction prompt |
-| `CONTEXT_EDITING_STRATEGY` | `none` | `none`, `clear_tool_results`, `clear_thinking`, `clear_both` |
-| `CONTEXT_EDITING_THINKING_KEEP` | `0` | Recent assistant thinking turns to preserve; `0` means keep all |
-| `CONTEXT_EDITING_TOOL_TRIGGER` | `50000` | Token threshold for clearing tool results |
-| `CONTEXT_EDITING_TOOL_KEEP` | `5` | Number of recent tool results to keep |
-| `CONTEXT_EDITING_TOOL_CLEAR_AT_LEAST` | `10000` | Minimum tokens to clear when triggered |
-| `CONTEXT_EDITING_TOOL_CLEAR_TOOL_INPUT` | `false` | Also clear tool input payloads |
+
+### Which tool runs when
+
+OpenWebUI brings its own built-in tools (`search_web`, `fetch_url`, `execute_code`) and its own Tool Search. The pipe offers Claude only one of each pair:
+
+| Feature | Anthropic tool when | Otherwise |
+|---------|--------------------|-----------|
+| Web search | `WEB_SEARCH` on (or the Web Search Toggle) **and** the model's Web Search switch on → `web_search`, OpenWebUI's `search_web` is dropped. The Web Search button forces a search when thinking is off and the model allows it, otherwise Claude decides | OpenWebUI's `search_web`, if its Web Search button is on |
+| Fetch a URL | `WEB_FETCH` on **and** the model's Web Search switch on → `web_fetch`, `fetch_url` is dropped | OpenWebUI's `fetch_url` |
+| Code | Code Interpreter button (with `CODE_EXECUTION` on), Code Execution Toggle, Files API uploads or programmatic tool calling → `code_execution`, `execute_code` is dropped. Button and toggle need the model's Code Interpreter switch | OpenWebUI's `execute_code`, if its Code Interpreter button is on and `CODE_EXECUTION` is off |
+| Tool Search | `ENABLE_TOOL_SEARCH` on → Claude's native tool search (off under programmatic tool calling on models that support it) | OpenWebUI's Tool Search if enabled in Admin → Interface, otherwise all tools loaded |
+
+### Setup by OpenWebUI version
+
+| OpenWebUI | Function Calling | Companion Filter | Worth setting up |
+|-----------|------------------|------------------|------------------|
+| `0.9.x` | **Native**. Unset meant the prompt-based mode there, which bypasses the pipe's tool loop; the pipe switches the model to Native on the first request with tools and asks you to re-run it | Not needed with Native | Toggle filters, the model's Builtin Tools switches. Answers use the text path |
+| `0.10` – `0.12.1` | Native is the default | Only for models set to **Legacy** | `ENABLE_VALVE_ENCRYPTION=true` if you want OpenWebUI to encrypt valves itself (otherwise the pipe encrypts the API key). Tool approval from `0.11.1`, OpenWebUI's Context Compaction from `0.11.3` (the pipe's `ENABLE_COMPACTION` steps aside on chats it summarized) |
+| `0.12.2` – `0.12.x` | Native | Only for Legacy | Answers stream as output items (recommended minimum). From `0.12.3` OpenWebUI has its own Tool Search: `ENABLE_TOOL_SEARCH` on uses Claude's instead, off uses OpenWebUI's |
+| `0.13` | Native | Only for Legacy | Tool Call Labels and the "Auto" tool permission mode work with the pipe's tool calls; `call_tool` batches from `0.13.1` |
+| `0.14` | Native | Only for Legacy | The admin pages moved into **Settings**. Needs pipe `0.12.0` for a stable prompt cache in chats with files and for background terminal commands |
+
+Toggle filters, by need:
+
+| Toggle | Use it when |
+|--------|-------------|
+| **Effort**, **Thinking**, **Fast Mode**, **Files API** | Any version: switches in the chat input for things OpenWebUI has no button for |
+| **Web Search** | Only if `WEB_SEARCH` is off and you want Anthropic search for single messages. With the valve on, OpenWebUI's own Web Search button does the same |
+| **Code Execution** | Only if `CODE_EXECUTION` is off and you want Anthropic code execution for single messages. With the valve on, OpenWebUI's Code Interpreter button does the same |
+
+Both the Web Search and the Code Execution toggle respect the model's Builtin Tools switches: with the switch off they do nothing.
+
+A chat that started with another model can carry that model's calls to `search_web` or OpenWebUI's `call_tool`. If Claude repeats such a call, the pipe answers with the tool to use instead (for example "Use the 'web_search' tool instead") rather than a dead-end error.
 
 ### Important behavior notes
 
-- The pipe automatically prefers **adaptive thinking** whenever the model advertises it (Fable 5.1, Opus 5.5, Sonnet 5.5, Haiku 5.5, Opus 5, Sonnet 5, Opus 4.8/4.7/4.6, Sonnet 4.6).
+- The pipe automatically prefers **adaptive thinking** whenever the model advertises it (Fable and Mythos 5 / 5.1 / 5.2, Opus 5.6 / 5.5, Sonnet 5.6 / 5.5, Haiku 5.5, Opus 5, Sonnet 5, Opus 4.8/4.7/4.6, Sonnet 4.6).
 - Anthropic recommends **`effort`** as the main control for adaptive-thinking models. Effort levels are clamped per model from the Models API, so unsupported values (`xhigh`, `max`) degrade instead of erroring.
-- On **Opus 5 / Sonnet 5 / Haiku 5.5**, thinking is **on by default**. Switching `ENABLE_THINKING` off sends `thinking: {"type": "disabled"}` and clamps effort to `high`, because disabled thinking is rejected at `xhigh`/`max`. **Sonnet 5.5** rejects `disabled`; it gets `thinking: {"type": "between_tools"}` (no up-front thinking) with the same clamp. **Opus 5.5** always thinks, so "off" lowers effort to `low`.
-- **Opus 5.5, Sonnet 5.5, Fable 5.1 and Mythos 5.1** reject forced `tool_choice` (`tool` / `any`). The pipe degrades it to `auto` on those models instead of failing the request.
+- On **Opus 5 / Sonnet 5 / Haiku 5.5**, thinking is **on by default**. Switching `ENABLE_THINKING` off sends `thinking: {"type": "disabled"}` and clamps effort to `high`, because disabled thinking is rejected at `xhigh`/`max`. **Sonnet 5.5** rejects `disabled`; it gets `thinking: {"type": "between_tools"}` (no up-front thinking) with the same clamp. **Opus 5.5 / 5.6, Sonnet 5.6 and Fable 5.2** always think, so "off" lowers effort to `low`.
+- **Opus 5.5 / 5.6, Sonnet 5.5 / 5.6, Fable 5.1 / 5.2 and Mythos 5.1 / 5.2** reject forced `tool_choice` (`tool` / `any`). The pipe degrades it to `auto` on those models instead of failing the request.
 - `THINKING_DISPLAY="omitted"` suppresses streamed `thinking_delta` events, matching Anthropic's streaming behavior.
-- `USE_FILES_API` **overrides** native PDF upload. If enabled, the pipe uploads files to Anthropic and injects `container_upload` blocks at the correct message positions.
+- **Files API mode** (`USE_FILES_API` or the Files API toggle) **overrides** native PDF upload. The pipe uploads every attached file to Anthropic, with or without "Use Full Document". The text of an uploaded file is not sent as well; Claude reads the file with code execution. Images still go to Claude as images, and knowledge collections stay with OpenWebUI. If an upload fails, you get a notification. Uploads use the user's own API key if they have set one, otherwise the admin's.
+- **Attached files** are only read if the user may read them in OpenWebUI: their own files, files shared with them, and all files for admins. A file the user may not read is left out, and the user is told.
+- **Code containers** belong to one user and one API key. Claude keeps using the same container, with the files in it, in later messages of a chat, for 29 days after it was created. After that Claude gets a new one: files you attached are put back in, files Claude created are gone. This needs `WEBUI_SECRET_KEY`: without it, every message starts with a new container.
 - Anthropic's **Files API** supports create-once / use-many flows, but remains **beta**.
 - Anthropic **citations** work well with prompt caching, but Anthropic docs note they are incompatible with strict structured outputs.
 - `CACHE_TTL="1 hour"` maps to Anthropic's extended cache TTL (`{"type": "ephemeral", "ttl": "1h"}`).
-- `CONTEXT_EDITING_THINKING_KEEP=0` is the safest cache-friendly default. Sliding windows (`>0`) can reduce cache efficiency on long thinking-heavy chats.
 - `ENABLE_DYNAMIC_FILTERING` improves quality for supported web-search / web-fetch models but is **substantially slower** than the normal flow.
 - **Tool approval** (OpenWebUI `0.11.1`) is honored by the pipe itself. OpenWebUI enforces its own gate inside its native tool loop, which a manifold never enters — so without this the setting silently did nothing. Enable it with `ENABLE_TOOL_PERMISSIONS=true` **and** the matching admin toggle (Admin Settings → Chat → tool permissions); the env var only seeds the persisted config on a fresh database. With approval set to `ask`, every client, built-in and Open Terminal tool call waits for an explicit allow/deny, one prompt per call. A denial is returned to the model as an ordinary tool result, so the conversation continues instead of erroring.
-- There is **no dedicated Claude memory tool** documented here anymore. This README intentionally reflects the current pipe surface only.
 
 ### 🔐 API key storage
 
@@ -261,24 +415,73 @@ The API key valve — admin-wide and the per-user override — is encrypted befo
 |-----------|--------------|
 | **Default OpenWebUI install, any version** | The pipe encrypts the key. OpenWebUI's own valve encryption is **off unless you set `ENABLE_VALVE_ENCRYPTION=true`** — without it, valves land in the `functions` table in plaintext |
 | `ENABLE_VALVE_ENCRYPTION=true` (0.10.0+) | The pipe steps aside and lets OpenWebUI handle it — no double encryption. Keys encrypted before you flipped the flag stay readable |
-| No `WEBUI_SECRET_KEY`, or `cryptography` unavailable | Values pass through in plaintext. Nothing breaks |
+| No `WEBUI_SECRET_KEY`, or `cryptography` unavailable | The key is stored in plaintext and keeps working. Without `WEBUI_SECRET_KEY`, code containers are also not reused between messages |
 | Upgrading with a key already configured | Keeps working as-is. Plaintext values are read unchanged; no migration step |
 | `WEBUI_SECRET_KEY` changed after the key was stored | The pipe reports that the key could not be decrypted and asks you to re-enter it, instead of failing with a confusing `401` |
 
 ### Toggle filters & companion filter
 
+A toggle stays on in the chat until you switch it off.
+
 | Component | Purpose |
 |-----------|---------|
-| **Thinking Toggle** | One-shot thinking enable for the next message |
-| **Web Search Toggle** | One-shot web-search forcing for the next message. Only needed with `WEB_SEARCH` off, see [Setup by OpenWebUI version](#setup-by-openwebui-version) |
-| **Code Execution Toggle** | One-shot code-execution enable for the next message. Only needed with `CODE_EXECUTION` off |
-| **Files API Toggle** | One-shot Files API mode for file-heavy / skill-heavy flows |
-| **Fast Mode Toggle** | One-shot fast mode for the next message (Fable 5.2, Opus 5.5 / 5; ignored on other models) |
+| **Effort** | Turns thinking on with the effort level chosen in the filter (default `medium`). Wins over `EFFORT` and OpenWebUI's Reasoning Effort |
+| **Thinking Toggle** | Turns thinking on, with the effort from `EFFORT` or OpenWebUI's Reasoning Effort |
+| **Web Search Toggle** | Turns on Anthropic web search. Forces a search when thinking is off and the model allows it, otherwise Claude decides. Only needed with `WEB_SEARCH` off, see [Setup by OpenWebUI version](#setup-by-openwebui-version) |
+| **Code Execution Toggle** | Turns on Anthropic code execution. Only needed with `CODE_EXECUTION` off |
+| **Files API Toggle** | Turns on Files API mode: attached files are uploaded to Anthropic and read there with code execution |
+| **Fast Mode Toggle** | Turns on fast mode (Fable 5.2, Opus 5.5 / 5; ignored on other models) |
 | **Companion Filter** | Only for Function Calling `Legacy`: switches off OpenWebUI's own web search / code interpreter so the Anthropic tools run instead. With `Native` the pipe handles the buttons itself |
 
 ---
 
 ## 📝 Recent pipe changes
+
+This section is the changelog of the pipe, newest version first. There is no separate changelog file.
+
+### `v0.12.0`
+_For OpenWebUI 0.14.3; 0.13 keeps working._
+
+**Security fixes. All versions before 0.12.0 are affected. Please update.**
+- **Attached files:** the pipe only reads a file if the user may read it, by OpenWebUI's own rule (owner, admin, or shared with the user). Before, the pipe did not check this, so a user could get at the content of other users' files. A refused file is left out and the user is told.
+- **Code execution containers:** a container is only reused by the user and API key it was started for, and for 29 days at most. Before, a copied chat could lead into the container of its original author, with the files in it. The pipe now signs the note about the container in the chat with `WEBUI_SECRET_KEY`. After the update, running chats start one new container. Without `WEBUI_SECRET_KEY`, every message starts a new one.
+
+**New and changed**
+- **Claude Opus 5.6 and Sonnet 5.6:** model data, prices, advisor pairs and refusal fallbacks. Both reject a request if the system prompt, the tools or older messages changed since a thinking block was signed; the pipe tells the API to drop such blocks instead. Neither accepts a forced tool: with the Web Search button on, Claude decides itself whether to search. With thinking off they run at effort `low`.
+- **New valve `NEWEST_MODELS`** (off by default): one entry each for the newest Opus, Sonnet, Haiku and Fable. Icon, filters, access and position are set once and stay when a new model comes out. Behaviour and price change with the model behind the entry.
+- **New toggle filter "Anthropic Effort"** ([file](anthropic_pipe_effort_toggle.py)): pick the effort level from the chat input. It turns thinking on.
+- `THINKING_DISPLAY` has a new option `titles`: short titles of the thinking steps in the status line.
+- Chats with an attached file keep their prompt cache from the second message on. OpenWebUI 0.14 removes its file list from the text it reports, so the pipe moved the list and the cached part changed.
+- Open Terminal: commands may run as long as their own `wait` allows (300 s by default) instead of being cut after `TOOL_CALL_TIMEOUT`. Background commands on OpenWebUI 0.14 are reported once, not twice. `ask_user`, `delegate_task` and `run_program` have no pipe timeout.
+- Tools: tool search knows the new builtin tools of OpenWebUI 0.14. Wrong arguments to a builtin tool return OpenWebUI's error text. A tool the admin switched off for a model can no longer be reached through the fallback.
+- **Changed: Files API mode** (`USE_FILES_API` or the Files API toggle) uploads every attached file, not only those with "Use Full Document". The text of an uploaded file is no longer sent as well; Claude reads the file with code execution. The upload stays in its message on later turns.
+- Files API mode: no more error 400 when OpenWebUI adds its skills list. A failed upload shows a notification.
+- **Changed: the Web Search button** forces a search again when thinking is off (Opus 5, Sonnet 5, Haiku 5.5). With thinking on, and on models that reject a forced tool (Opus 5.5 / 5.6, Sonnet 5.5 / 5.6, Fable and Mythos 5.1 / 5.2), Claude decides itself.
+- Several tool calls one after the other in one code execution script work. Before, the same request was repeated until `MAX_TOOL_CALLS`.
+- Later turns keep a script whose calls finished one after the other, with its results. OpenWebUI dropped it from the history.
+- After an update or restart the pipe loads the model data with the first message. Before, programmatic tool calling stayed off until somebody opened the model list.
+- Fixed an error 400 ("tool_use ids were found without tool_result blocks") when Claude called a tool from code execution while a web search ran in the same answer.
+- Sonnet 5.5 and Haiku 5.5 sometimes put all tool arguments under one extra `params` key. The pipe unwraps them, so the call no longer fails and costs another round.
+- Audio and video attachments reach Claude as their stored transcript, or as a clear note if there is none.
+- The pipe waits about 1, 2 and 4 seconds between its own retries when Anthropic is overloaded or the connection fails. Before, they followed each other without a pause.
+- An unknown stop reason ends the answer and keeps its text. A retry after a broken stream keeps the text of earlier rounds.
+- `LEGACY_CHAT_MIGRATION` is skipped on OpenWebUI below 0.12.2, because older versions replace the whole chat when the pipe writes it back.
+
+### `v0.11.7`
+- **New valve `MODEL_FILTER`:** limits the model list the pipe shows. Comma-separated IDs or patterns (`*`, `?`, `[`), upper and lower case are the same; a leading `!` hides matches. Example: `!claude-*-4-*, !claude-opus-5` keeps every model except the 4.x generation and Opus 5. Applies to `ENABLED_MODELS` too; empty shows all models as before. A hidden model is gone from OpenWebUI as a whole: an old chat on it continues with another model without a notice (OpenWebUI 0.14.3), and the API answers "Model not found", until it is listed again.
+
+### `v0.11.6`
+_Includes the changes of v0.11.5, which was not released on its own._
+- Files that OpenWebUI puts into the prompt whole are cached: those set to "Use Full Document" as before, and now also those under OpenWebUI's full-text threshold (Documents > Full Text Threshold). Before, they were sent again uncached on every turn.
+- With "Always use full context" (Documents) on, each attached file goes out as its stored text in one cached block, instead of all its chunks uncached on every turn. PDFs stay text there; native PDF upload still needs "Use Full Document".
+- A file keeps the form of its first turn (native PDF or text) for the whole chat. Before, switching `USE_PDF_NATIVE_UPLOAD` in the middle of a chat sent a "Use Full Document" PDF twice.
+
+### `v0.11.4`
+_For OpenWebUI 0.13.5; 0.13.3 keeps working._
+- Open Terminal: the native bash and text editor tools work again on OpenWebUI 0.13.5, which renamed the ID of the attached terminal. Older versions are not affected.
+- Retrieved file context (RAG) is recognised by what OpenWebUI reports, not by the wording of the template. OpenWebUI 0.13.5 changed its default template, and the cache then covered one message less. Custom templates are recognised too.
+- Tool search: builtin and Open Terminal tools the pipe does not know yet stay loaded. The list of tools to exclude has new entries, such as `create_tool`, `generate_video`, `search_users` and `send_message`.
+
 ### `v0.11.3`
 _Tested on OpenWebUI 0.13.3._
 - Images a local tool returns as base64 data URIs reach the model. OpenWebUI moves them out of the tool result before the pipe sees it ("[image]" on 0.12 and 0.13, "Image file read successfully." on older versions), so Claude got the placeholder only. They now go into the tool result as image blocks; the chat shows them as before. A tool called from code execution (programmatic tool calling) keeps the text, the API takes no images there (#61, reported by @SPI-git-devel).
@@ -606,6 +809,8 @@ You only need Python 3.11+ to build — the build and minify scripts use the sta
 | `helpers/minify_pipe.py` | Strips comments/docstrings for a smaller upload artifact |
 | `helpers/test_model_cache.py` | Self-check for model-list caching and invalidation (`python helpers/test_model_cache.py`) |
 | `helpers/test_valve_encryption.py` | Self-check for API key encryption at rest (`python helpers/test_valve_encryption.py`) |
+| `helpers/test_advisor_pairing.py` | Self-check for which advisor models each chat model accepts (`python helpers/test_advisor_pairing.py`) |
+| `helpers/test_fast_mode_header.py` | Self-check for when the fast mode header is sent (`python helpers/test_fast_mode_header.py`) |
 | `anthropic_pipe.py` | **Generated** single-file pipe (this is what you install) |
 | `anthropic_pipe.min.py` | **Generated** minified pipe (also committed, written by the same build) |
 | `anthropic_pipe_*_toggle.py`, `anthropic_manifold_companion_filter.py` | Standalone filters, edited directly |

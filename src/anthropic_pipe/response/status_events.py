@@ -67,9 +67,9 @@ class StatusEmitter:
         """Before the first byte: the request is out, nothing has come back yet."""
         await self.emit("Waiting for response...", hidden=False, force=True)
 
-    async def thinking(self) -> None:
-        """A thinking block is streaming."""
-        await self.emit("💭 Thinking...")
+    async def thinking(self, title: str = "") -> None:
+        """A thinking block is streaming; ``title`` names the current step (display "titles")."""
+        await self.emit(f"💭 {title}" if title else "💭 Thinking...")
 
     async def responding(self) -> None:
         """A text block is streaming — the model is writing the answer.

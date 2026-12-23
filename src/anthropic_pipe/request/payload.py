@@ -13,6 +13,20 @@ from urllib.parse import unquote
 
 logger = logging.getLogger(__name__)
 
+# Fallback models the API permits per requested model (docs: refusals-and-fallback/
+# reference/fallback-models, 2026-12-23). Any other pin is a 400.
+PERMITTED_REFUSAL_FALLBACKS = {
+    "claude-fable-5-2": ("claude-fable-5-1", "claude-opus-5", "claude-opus-4-8"),
+    "claude-fable-5-1": ("claude-opus-5", "claude-opus-4-8"),
+    "claude-fable-5": ("claude-opus-5", "claude-opus-4-8"),
+    "claude-opus-5-6": ("claude-opus-5-5", "claude-opus-5", "claude-opus-4-8"),
+    "claude-opus-5-5": ("claude-opus-5", "claude-opus-4-8"),
+    "claude-opus-5": ("claude-opus-4-8",),
+    "claude-sonnet-5-6": ("claude-sonnet-5-5", "claude-sonnet-5"),
+    "claude-sonnet-5-5": ("claude-sonnet-5",),
+}
+
+
 async def create_request_payload(
     pipe,
     body: Dict,
@@ -130,17 +144,29 @@ async def create_request_payload(
             )
 
         thinking_display = __user__["valves"].THINKING_DISPLAY
-        if thinking_display in ("omitted", "summarized", "updates"):
+        if thinking_display in ("omitted", "summarized", "updates", "titles"):
             thinking_config["display"] = thinking_display
 
         # Replayed thinking blocks are bound to the request prefix (system,
-        # tools, earlier messages) on Fable 5.1 / Opus 5.5. block_binding is
-        # deliberately NOT sent here: on accounts created before 2026-08-31 it
-        # opts the request in to the check, and blocks the model could still
-        # read get dropped (live-verified 2026-09-22). Newer accounts get a 400
-        # instead, which the orchestrator retries once with drop_block.
+        # tools, earlier messages). OpenWebUI owns that prefix and changes it
+        # (tool toggles, RAG context, its own compaction), so models that
+        # always enforce the check get drop_block up front; otherwise an
+        # affected chat pays a failed request on every turn. On the others
+        # (Fable 5.1, Opus 5.5, ...) block_binding is deliberately NOT sent: on
+        # accounts created before 2026-08-31 it opts the request in to the
+        # check, and blocks the model could still read get dropped
+        # (live-verified 2026-09-22). Newer accounts get a 400 instead, which
+        # the orchestrator retries once with drop_block.
+        if model_info.get("prefix_check_enforced") and thinking_config["type"] == "adaptive":
+            thinking_config["block_binding"] = {"prefix_mismatch_behavior": "drop_block"}
 
         payload["thinking"] = thinking_config
+    elif model_info.get("prefix_check_enforced"):
+        # Mythos 5.1 with the toggle off: it thinks anyway, adaptive is its default.
+        payload["thinking"] = {
+            "type": "adaptive",
+            "block_binding": {"prefix_mismatch_behavior": "drop_block"},
+        }
     elif model_info.get("thinking_on_by_default"):
         # Opus 5 / Sonnet 5 think unless told otherwise, so simply omitting the
         # `thinking` field no longer honours the toggle — send the explicit
@@ -159,20 +185,33 @@ async def create_request_payload(
             effort_config = {"effort": "high"}
 
     raw_messages = body.get("messages", []) or []
+    refused_files: set = set()
+    __files__, _ = await pipe._drop_unreadable_files(__files__, [], __user__, status, refused_files)
+    await pipe._replace_media_parts(raw_messages, __metadata__, __user__, __files__, status)
 
     system_messages, processed_messages, previous_marker_metadata = (
-        pipe._convert_messages_to_claude_format(raw_messages)
+        pipe._convert_messages_to_claude_format(raw_messages, __metadata__)
+    )
+    _, previous_marker_metadata = await pipe._drop_unreadable_files(
+        [], previous_marker_metadata, __user__, status, refused_files
     )
     new_marker_metadata: List[str] = []
 
     # Extract container_id from previous metadata markers for multi-turn container reuse
     previous_container_id = None
+    container_since = None  # messages in the request that created it
     for metadata_entry in previous_marker_metadata:
         # Format: "N:container_id:ENCODED_VALUE"
         parts = metadata_entry.split(":", 2)
         if len(parts) >= 3 and parts[1] == "container_id":
-            previous_container_id = unquote(parts[2])
-            logger.debug(f"📦 Restored container_id from marker: {previous_container_id}")
+            own_container_id = pipe._own_container_id(__user__, unquote(parts[2]))
+            if own_container_id:
+                if own_container_id != previous_container_id:
+                    container_since = int(parts[0])
+                previous_container_id = own_container_id
+                logger.debug(f"📦 Restored container_id from marker: {previous_container_id}")
+            else:
+                logger.info("📦 Ignored a container marker that is unsigned, too old or not this user's")
 
     # Track if Files API uploaded any files (for auto-enabling code execution)
     has_files_api_uploads = False
@@ -204,6 +243,27 @@ async def create_request_payload(
             "Enable OpenWebUI Files support or disable Files API mode for this request."
         )
 
+    # Files API mode: every attached file goes to Claude's container, and only
+    # there -- its text is cut from OpenWebUI's sources. Whatever is not uploaded
+    # (failed, or sent as PDF or text on an earlier turn) takes the paths below.
+    other_files, other_markers = __files__, previous_marker_metadata
+    if use_files_api and FILES_AVAILABLE and (
+        __files__ or any(e.split(":", 2)[1:2] == ["upload"] for e in previous_marker_metadata)
+    ):
+        upload_blocks, new_marker_metadata, uploaded = await pipe._process_files_api_data(
+            __files__, __event_emitter__, processed_messages, previous_marker_metadata, raw_messages,
+            user=__user__, container_since=container_since,
+        )
+        if uploaded:
+            has_files_api_uploads = True
+            pipe._insert_file_blocks(processed_messages, upload_blocks)
+            pipe._remove_specific_sources_from_rag_message(processed_messages, list(uploaded.values()))
+            other_files = [f for f in __files__ or [] if f.get("id") not in uploaded]
+            other_markers = [
+                e for e in previous_marker_metadata
+                if unquote(e.split(":", 2)[-1]).partition(":")[0] not in uploaded
+            ]
+
     # Native-PDF anchors persisted on earlier turns. OpenWebUI drops full-context
     # files from __files__ on follow-up turns (it only sends a file in __files__
     # the turn it was attached). Without restoring the document block from these
@@ -211,33 +271,12 @@ async def create_request_payload(
     # which both hides the PDF from the model and forces a full cache rebuild.
     has_prior_pdf_markers = any(
         len(e.split(":", 2)) >= 3 and e.split(":", 2)[1] == "pdf"
-        for e in (previous_marker_metadata or [])
+        for e in (other_markers or [])
     )
 
-    if __files__ and use_files_api and FILES_AVAILABLE:
-        # Files API overrules native PDF upload — all files go as container_upload
-        blocks_by_user_msg, uploaded_filenames = await pipe._process_files_api_data(
-            __files__, __event_emitter__, processed_messages
-        )
-        if blocks_by_user_msg:
-            has_files_api_uploads = True
-            # Insert container_upload blocks at the correct user messages
-            user_msg_num = 0
-            for i, msg in enumerate(processed_messages):
-                if msg["role"] == "user" and user_msg_num in blocks_by_user_msg:
-                    # Ensure content is a list
-                    if isinstance(msg["content"], str):
-                        msg["content"] = [{"type": "text", "text": msg["content"]}]
-                    msg["content"] = blocks_by_user_msg[user_msg_num] + msg["content"]
-                if msg["role"] == "user":
-                    user_msg_num += 1
+    native_pdf_ids: set = set()
 
-            # Remove RAG sources for uploaded files
-            if uploaded_filenames:
-                logger.debug(f"📋 RAG: Removing {len(uploaded_filenames)} file source(s) from RAG")
-                pipe._remove_specific_sources_from_rag_message(processed_messages, uploaded_filenames)
-
-    elif __user__["valves"].USE_PDF_NATIVE_UPLOAD and (__files__ or has_prior_pdf_markers):
+    if __user__["valves"].USE_PDF_NATIVE_UPLOAD and (other_files or has_prior_pdf_markers):
         # Native PDF upload (base64 document blocks) — only PDFs.
         # Each PDF is anchored to the user-message it was first attached
         # to (tracked via metadata markers); never to msg[0]. This keeps
@@ -245,35 +284,18 @@ async def create_request_payload(
         # This branch also runs on follow-up turns with an empty __files__
         # as long as a prior PDF marker exists, so the document block is
         # restored at its original anchor instead of disappearing.
-        native_pdf_filenames = list(dict.fromkeys(
-            file.get("name")
-            for file in (__files__ or [])
-            if (
-                file.get("type") == "file"
-                and file.get("context") == "full"
-                and file.get("name", "").lower().endswith(".pdf")
-            )
-            and file.get("name")
-        ))
-        pdf_blocks_by_user_msg, new_marker_metadata = (
+        native_pdfs = pipe._native_pdf_ids(other_files, other_markers)
+        native_pdf_ids = set(native_pdfs)
+        native_pdf_filenames = list(dict.fromkeys(n for n in native_pdfs.values() if n))
+        pdf_blocks_by_user_msg, pdf_markers = (
             await pipe._get_full_context_pdfs(
-                __files__, previous_marker_metadata, processed_messages, raw_messages
+                other_files, other_markers, processed_messages, raw_messages,
+                native_pdf_ids=native_pdf_ids, user=__user__,
             )
         )
+        new_marker_metadata.extend(pdf_markers)
         if pdf_blocks_by_user_msg:
-            user_msg_num = 0
-            for msg in processed_messages:
-                if msg["role"] == "user":
-                    if user_msg_num in pdf_blocks_by_user_msg:
-                        if isinstance(msg["content"], str):
-                            msg["content"] = [
-                                {"type": "text", "text": msg["content"]}
-                            ]
-                        msg["content"] = (
-                            pdf_blocks_by_user_msg[user_msg_num]
-                            + msg["content"]
-                        )
-                    user_msg_num += 1
+            pipe._insert_file_blocks(processed_messages, pdf_blocks_by_user_msg)
 
         # Remove RAG sources for native-PDF files on every turn, even
         # when the PDF block itself was restored from prior metadata.
@@ -295,40 +317,30 @@ async def create_request_payload(
     # breakpoint lands in front of them: the whole file is re-sent uncached on
     # every turn. Anchor them like PDFs instead and cut them out of the
     # template, so the existing breakpoint covers them.
-    if not has_files_api_uploads:
-        (
-            full_ctx_blocks_by_user_msg,
-            full_ctx_markers,
-            full_ctx_filenames,
-        ) = await pipe._get_full_context_texts(
-            __files__,
-            previous_marker_metadata,
-            processed_messages,
-            raw_messages,
-            exclude_pdfs=bool(__user__["valves"].USE_PDF_NATIVE_UPLOAD),
+    (
+        full_ctx_blocks_by_user_msg,
+        full_ctx_markers,
+        full_ctx_filenames,
+    ) = await pipe._get_full_context_texts(
+        other_files,
+        other_markers,
+        processed_messages,
+        raw_messages,
+        exclude_pdfs=False,
+        full_text_ids=await pipe._full_text_file_ids(other_files, __metadata__, __user__),
+        native_pdf_ids=native_pdf_ids,
+        user=__user__,
+    )
+    if full_ctx_blocks_by_user_msg:
+        pipe._insert_file_blocks(processed_messages, full_ctx_blocks_by_user_msg)
+        new_marker_metadata.extend(full_ctx_markers)
+    if full_ctx_filenames:
+        logger.debug(
+            f"📋 RAG: Removing {len(full_ctx_filenames)} full-context source(s) from RAG"
         )
-        if full_ctx_blocks_by_user_msg:
-            user_msg_num = 0
-            for msg in processed_messages:
-                if msg["role"] == "user":
-                    if user_msg_num in full_ctx_blocks_by_user_msg:
-                        if isinstance(msg["content"], str):
-                            msg["content"] = [
-                                {"type": "text", "text": msg["content"]}
-                            ]
-                        msg["content"] = (
-                            full_ctx_blocks_by_user_msg[user_msg_num]
-                            + msg["content"]
-                        )
-                    user_msg_num += 1
-            new_marker_metadata.extend(full_ctx_markers)
-        if full_ctx_filenames:
-            logger.debug(
-                f"📋 RAG: Removing {len(full_ctx_filenames)} full-context source(s) from RAG"
-            )
-            pipe._remove_specific_sources_from_rag_message(
-                processed_messages, full_ctx_filenames
-            )
+        pipe._remove_specific_sources_from_rag_message(
+            processed_messages, full_ctx_filenames
+        )
 
     ## Tools Handling
     # Correct Order for Caching: Tools, System, Messages
@@ -415,9 +427,7 @@ async def create_request_payload(
         )
 
     # Create Headers - check UserValves API key first
-    user_valves = __user__.get("valves") if __user__ else None
-    user_api_key = getattr(user_valves, "ANTHROPIC_API_KEY", "") if user_valves else ""
-    api_key = user_api_key.strip() if user_api_key and user_api_key.strip() else pipe.valves.ANTHROPIC_API_KEY
+    api_key = pipe._effective_api_key(__user__)
 
     headers = {
         "x-api-key": api_key,
@@ -521,8 +531,13 @@ async def create_request_payload(
     if payload.get("speed") == "fast" and model_info.get("fast_mode_beta"):
         beta_headers.append("fast-mode-2026-02-01")
 
-    if (payload.get("thinking") or {}).get("display") == "updates":
+    _thinking = payload.get("thinking") or {}
+    if _thinking.get("display") == "updates":
         beta_headers.append("thinking-display-updates-2026-08-18")
+    elif _thinking.get("display") == "titles":
+        beta_headers.append("thinking-display-titles-2026-12-01")
+    if "block_binding" in _thinking:
+        beta_headers.append("thinking-binding-controls-2026-08-01")
 
     # Server-side fallback on safety refusals. Claude API only — not supported on
     # Bedrock / Vertex / Foundry or the Batches API, so it stays off whenever the
@@ -534,6 +549,13 @@ async def create_request_payload(
         and model_info.get("supports_refusal_fallback", True)
     ):
         beta_headers.append("server-side-fallback-2026-07-01")
+        if fallback_mode != "default" and fallback_mode not in PERMITTED_REFUSAL_FALLBACKS.get(
+            pipe._normalize_model_name(actual_model_name), ()
+        ):
+            logger.info(
+                f"Refusal fallback '{fallback_mode}' is not permitted for {actual_model_name}, using 'default'"
+            )
+            fallback_mode = "default"
         # `fallbacks` is not a named SDK parameter yet, so pass it through
         # extra_body (same route as `diagnostics`) instead of as a kwarg the
         # installed SDK version may reject.
@@ -599,15 +621,21 @@ async def create_request_payload(
     ## Tool Choice Handling
     if __metadata__.get("web_search_enforced"):
         # Check if web_search is actually in the tools list
-        has_web_search = any(t.get("name") == "web_search" for t in tools_list)
-        if has_web_search:
-            if "thinking" not in payload and not model_info.get("supports_forced_tool_choice", True):
+        web_search_tool = next((t for t in tools_list if t.get("name") == "web_search"), None)
+        # "Thinking off" is a missing field or an explicit "disabled".
+        thinking_off = payload.get("thinking", {}).get("type", "disabled") == "disabled"
+        if web_search_tool:
+            if thinking_off and not model_info.get("supports_forced_tool_choice", True):
                 payload["tool_choice"] = {"type": "auto"}
                 logger.info(
                     f"{actual_model_name} rejects forced tool_choice - web_search added but not enforced (tool_choice=auto)"
                 )
-            elif "thinking" not in payload:
+            elif thinking_off:
                 # No thinking active - enforce web_search
+                if web_search_tool["type"] == "web_search_20260209":
+                    # Callable from code only by default; the API rejects a
+                    # tool_choice for a tool without the "direct" caller.
+                    web_search_tool["allowed_callers"] = ["direct", "code_execution_20260120"]
                 payload["tool_choice"] = {"type": "tool", "name": "web_search"}
                 logger.debug("Enforcing web_search via tool_choice")
             else:
@@ -743,7 +771,8 @@ async def create_request_payload(
     # "run X in the terminal", the model used the sandbox (bash_code_execution),
     # which cannot see the user's machine. Static text, only in that combination.
     _tool_names = {_t.get("name") for _t in tools_list if isinstance(_t, dict)}
-    if (__metadata__ or {}).get("terminal_id") and "code_execution" in _tool_names:
+    _md = __metadata__ or {}
+    if (_md.get("machine_id") or _md.get("terminal_id")) and "code_execution" in _tool_names:
         _terminal_hint = {
             "type": "text",
             "text": (

@@ -7,12 +7,90 @@ logger = logging.getLogger(__name__)
 
 
 class PipeRequestFilesMethods:
-    async def _get_pdf_base64_from_file_id(self, file_id: str) -> Optional[tuple[str, str]]:
+    async def _may_read_file(self, record: Any, user: Optional[dict]) -> bool:
+        """OpenWebUI's own rule for reading a file: owner, admin, or shared with the user.
+
+        File ids come from the client, and OpenWebUI checks them only where it
+        reads a file itself (retrieval/utils.py), not before the pipe. Without
+        its check, or without a known user, only the owner may read.
+        """
+        user_id = (user or {}).get("id")
+        if not user_id:
+            return False
+        if record.user_id == user_id:
+            return True
+        try:
+            from open_webui.utils.access_control.files import has_access_to_file
+
+            return user.get("role") == "admin" or bool(
+                await has_access_to_file(record.id, "read", self._owui_user(user))
+            )
+        except Exception as e:
+            logger.warning(f"Access to file {record.id} could not be checked, only its owner may read it: {e}")
+            return False
+
+    async def _load_file(self, file_id: str, user: Optional[dict]) -> Any:
+        """The file's record, or None if it does not exist or ``user`` may not read it."""
+        record = await Files.get_file_by_id(file_id)
+        if record and not await self._may_read_file(record, user):
+            logger.warning(f"File {file_id} refused: the user may not read it")
+            return None
+        return record
+
+    async def _drop_unreadable_files(
+        self,
+        files: Optional[List[Dict[str, Any]]],
+        markers: List[str],
+        user: Optional[dict],
+        status: Any,
+        told: set,
+    ) -> tuple[List[Dict[str, Any]], List[str]]:
+        """``files`` and ``markers`` without the files ``user`` may not read, telling the user once per file.
+
+        Only for the message: every place that reads a file checks again (_load_file).
+        """
+
+        async def readable(file_id: Any, name: str) -> bool:
+            """False for an existing file the user may not read."""
+            if not FILES_AVAILABLE or not isinstance(file_id, str) or not file_id:
+                return True
+            if file_id in told:
+                return False
+            try:
+                record = await Files.get_file_by_id(file_id)
+            except Exception:
+                return True  # nothing can be read then either
+            if not record or await self._may_read_file(record, user):
+                return True
+            told.add(file_id)
+            logger.warning(f"File {file_id} refused: the user may not read it")
+            await status.notification(
+                f"{name or 'A file'} was not sent to Claude: you do not have access to it.", type="warning"
+            )
+            return False
+
+        kept_files = [
+            f for f in files or [] if f.get("type") != "file" or await readable(f.get("id"), f.get("name", ""))
+        ]
+        kept_markers = []
+        for entry in markers:
+            parts = entry.split(":", 2)
+            if len(parts) == 3 and parts[1] in ("pdf", "fctx", "upload"):
+                file_id, _, name = unquote(parts[2]).partition(":")
+                if not await readable(file_id, name):
+                    continue
+            kept_markers.append(entry)
+        return kept_files, kept_markers
+
+    async def _get_pdf_base64_from_file_id(
+        self, file_id: str, user: Optional[dict] = None
+    ) -> Optional[tuple[str, str]]:
         """
         Read a PDF file from storage and return base64 encoded data.
 
         Args:
             file_id: The OpenWebUI file ID
+            user: The requesting user (``__user__``), who must be allowed to read it
 
         Returns:
             tuple[str, str]: (base64_data, filename) or None if not available
@@ -22,7 +100,7 @@ class PipeRequestFilesMethods:
             return None
 
         try:
-            file = await Files.get_file_by_id(file_id)
+            file = await self._load_file(file_id, user)
             if not file:
                 logger.warning(f"File not found: {file_id}")
                 return None
@@ -90,6 +168,31 @@ class PipeRequestFilesMethods:
                 ids.extend(Pipe._collect_file_ids(item))
         return ids
 
+    @staticmethod
+    def _written_user_messages(processed_messages: List[Dict[str, Any]]) -> List[tuple[int, int]]:
+        """(index among the user-role messages, position in the list) of every message the user wrote.
+
+        OpenWebUI 0.13 puts hidden tool results (skill list, memories, attached
+        knowledge) after the question; they arrive as a user message of
+        tool_result blocks and are left out here. The index still counts them,
+        so anchors stored by earlier versions keep pointing at the same message.
+        """
+        written: List[tuple[int, int]] = []
+        index = -1
+        for position, m in enumerate(processed_messages):
+            if m.get("role") != "user":
+                continue
+            index += 1
+            content = m.get("content")
+            only_tool_results = (
+                isinstance(content, list)
+                and bool(content)
+                and all(isinstance(b, dict) and b.get("type") == "tool_result" for b in content)
+            )
+            if not only_tool_results:
+                written.append((index, position))
+        return written
+
     @classmethod
     def _resolve_full_context_anchors(
         cls,
@@ -99,6 +202,8 @@ class PipeRequestFilesMethods:
         previous_marker_metadata: List[str],
         processed_messages: List[Dict[str, Any]],
         raw_messages: Optional[List[Dict[str, Any]]] = None,
+        include=None,
+        legacy_idx: Optional[Dict[str, int]] = None,
     ) -> tuple[Dict[str, int], Dict[str, str]]:
         """Decide which user message each full-context file belongs to.
 
@@ -109,13 +214,17 @@ class PipeRequestFilesMethods:
         Anchor priority per file:
           1) a marker persisted by an earlier pipe turn,
           2) ownership in OpenWebUI's raw ``message.files``,
-          3) the latest user message, for genuinely new uploads.
+          3) ``legacy_idx``, the index older versions stored for Files API
+             uploads; it could name a tool result, then the message before it,
+          4) the latest user message, for genuinely new uploads.
 
         Files known only from prior markers are re-included, because OpenWebUI
         does not reliably re-send full-context files in ``__files__`` on
         follow-up turns; dropping them would make the block vanish mid-history.
 
-        ``accept`` filters by filename (PDF vs. everything else). Returns
+        ``accept`` filters by filename (PDF vs. everything else). ``include``
+        picks the files of ``__files__`` that qualify at all (default: those
+        the user attached with ``context == "full"``). Returns
         ``(file_id -> anchor_msg_idx, file_id -> filename)``, both ordered by
         (anchor, file_id) so the rendered block order cannot drift between turns
         just because the underlying dicts were populated from different sources.
@@ -137,25 +246,9 @@ class PipeRequestFilesMethods:
                 if fname_part:
                     prior_filename[file_id_part] = fname_part
 
-        # The latest message the user wrote. OpenWebUI 0.13 puts hidden tool
-        # results (skill list, memories, attached knowledge) after it, which
-        # arrive as a user message of tool_result blocks: a file does not belong
-        # there. Indexes still count every user-role message, so anchors stored
-        # by earlier versions keep pointing at the same message.
-        latest_user_msg_idx = 0
-        user_msg_idx = -1
-        for m in processed_messages:
-            if m.get("role") != "user":
-                continue
-            user_msg_idx += 1
-            content = m.get("content")
-            only_tool_results = (
-                isinstance(content, list)
-                and bool(content)
-                and all(isinstance(b, dict) and b.get("type") == "tool_result" for b in content)
-            )
-            if not only_tool_results:
-                latest_user_msg_idx = user_msg_idx
+        # The latest message the user wrote: a file does not belong to a tool result.
+        written_msg_idx = [index for index, _ in cls._written_user_messages(processed_messages)]
+        latest_user_msg_idx = written_msg_idx[-1] if written_msg_idx else 0
 
         raw_file_msg_idx: Dict[str, int] = {}
         if raw_messages:
@@ -165,13 +258,20 @@ class PipeRequestFilesMethods:
                     continue
                 raw_user_msg_idx += 1
                 for file_id in cls._collect_file_ids(raw_msg.get("files")):
-                    raw_file_msg_idx.setdefault(file_id, raw_user_msg_idx)
+                    # raw_messages keep tool results apart (role "tool")
+                    if raw_user_msg_idx < len(written_msg_idx):
+                        raw_file_msg_idx.setdefault(file_id, written_msg_idx[raw_user_msg_idx])
+        for file_id, stored_idx in (legacy_idx or {}).items():
+            before = [i for i in written_msg_idx if i <= stored_idx]
+            raw_file_msg_idx.setdefault(file_id, before[-1] if before else latest_user_msg_idx)
 
         anchor: Dict[str, int] = {}
         filename: Dict[str, str] = {}
 
         for file in __files__ or []:
-            if file.get("type") != "file" or file.get("context") != "full":
+            if file.get("type") != "file" or not (
+                include(file) if include else file.get("context") == "full"
+            ):
                 continue
             file_id = file.get("id")
             if not file_id:
@@ -197,7 +297,7 @@ class PipeRequestFilesMethods:
             {fid: filename[fid] for fid, _ in ordered if fid in filename},
         )
 
-    async def _get_file_text_from_file_id(self, file_id: str) -> Optional[str]:
+    async def _get_file_text_from_file_id(self, file_id: str, user: Optional[dict] = None) -> Optional[str]:
         """Return the plain text OpenWebUI extracted for a file, or None.
 
         This is the same content OpenWebUI itself injects into its ``<context>``
@@ -208,7 +308,7 @@ class PipeRequestFilesMethods:
         if not FILES_AVAILABLE:
             return None
         try:
-            file = await Files.get_file_by_id(file_id)
+            file = await self._load_file(file_id, user)
         except Exception as e:
             logger.warning(f"Full-context text: could not load file {file_id}: {e}")
             return None
@@ -220,6 +320,91 @@ class PipeRequestFilesMethods:
             return content.strip()
         return None
 
+    @staticmethod
+    async def _owui_always_full_context() -> bool:
+        """OpenWebUI's admin switch "Always use full context" (rag.full_context)."""
+        try:
+            from open_webui.models.config import Config
+
+            return bool(await Config.get("rag.full_context"))
+        except Exception:
+            return False
+
+    async def _full_text_file_ids(
+        self, __files__: Optional[List[Dict[str, Any]]], __metadata__: Optional[dict], user: Optional[dict] = None
+    ) -> set:
+        """Files whose whole extracted text OpenWebUI puts into the prompt.
+
+        Either the user chose Full Context, the admin switch "Always use full
+        context" is on, or the text is under OpenWebUI's full-text threshold
+        (rag.full_context_char_threshold). The threshold is not recomputed here:
+        ``__metadata__["sources"]`` holds what OpenWebUI actually injected, and a
+        whole-file source is one document equal to the file's stored text, where
+        retrieval yields chunks.
+
+        The admin switch leaves ``context`` unset in the frontend (the toggle is
+        hidden) and sends every chunk of a large file, so the stored text is the
+        same content in one cacheable block. It never makes a PDF native: that
+        stays the user's click, as in the UI.
+        """
+        always = await self._owui_always_full_context()
+        ids = {
+            f["id"]
+            for f in __files__ or []
+            if f.get("type") == "file"
+            and f.get("id")
+            and (f.get("context") == "full" or (always and not f.get("collection_name") and not f.get("docs")))
+        }
+        for source in (__metadata__ or {}).get("sources") or []:
+            if not isinstance(source, dict):
+                continue
+            item = source.get("source") or {}
+            file_id = item.get("id")
+            docs = source.get("document") or []
+            if item.get("type") != "file" or not file_id or file_id in ids or len(docs) != 1:
+                continue
+            text = await self._get_file_text_from_file_id(file_id, user)
+            if text and isinstance(docs[0], str) and docs[0].strip() == text:
+                ids.add(file_id)
+        return ids
+
+    @staticmethod
+    def _native_pdf_ids(
+        __files__: Optional[List[Dict[str, Any]]],
+        previous_marker_metadata: Optional[List[str]] = None,
+    ) -> Dict[str, str]:
+        """PDFs sent to Claude as native documents this turn: file_id -> filename.
+
+        Those attached with "Use Full Document" (``context == "full"``). A file
+        keeps the form its first marker gave it (``pdf`` or ``fctx``), so
+        switching USE_PDF_NATIVE_UPLOAD mid-chat neither sends it twice nor
+        rewrites the cached prefix.
+        """
+        prior: Dict[str, tuple] = {}
+        for entry in previous_marker_metadata or []:
+            parts = entry.split(":", 2)
+            if len(parts) < 3 or parts[1] not in ("pdf", "fctx"):
+                continue
+            file_id, _, name = unquote(parts[2]).partition(":")
+            if file_id:
+                prior.setdefault(file_id, (parts[1], name))
+
+        native = {fid: name for fid, (kind, name) in prior.items() if kind == "pdf"}
+        for f in __files__ or []:
+            file_id = f.get("id")
+            name = f.get("name", "")
+            if (
+                f.get("type") == "file"
+                and file_id
+                and file_id not in prior
+                and f.get("context") == "full"
+                and name.lower().endswith(".pdf")
+                and not f.get("collection_name")
+                and not f.get("docs")
+            ):
+                native[file_id] = name
+        return native
+
     async def _get_full_context_texts(
         self,
         __files__: Optional[List[Dict[str, Any]]],
@@ -227,6 +412,9 @@ class PipeRequestFilesMethods:
         processed_messages: List[Dict[str, Any]],
         raw_messages: Optional[List[Dict[str, Any]]] = None,
         exclude_pdfs: bool = True,
+        full_text_ids: Optional[set] = None,
+        native_pdf_ids: Optional[set] = None,
+        user: Optional[dict] = None,
     ) -> tuple[Dict[int, List[Dict[str, Any]]], List[str], List[str]]:
         """Turn non-native full-context uploads into anchored, cacheable text blocks.
 
@@ -254,6 +442,11 @@ class PipeRequestFilesMethods:
         if not FILES_AVAILABLE:
             return blocks_by_user_msg, markers, filenames
 
+        include = None
+        if full_text_ids is not None:
+            # Whole files OpenWebUI injects: chosen by the user or under its
+            # full-text threshold. Native PDFs are sent as documents instead.
+            include = lambda f: f.get("id") in full_text_ids and f.get("id") not in (native_pdf_ids or ())
         anchors, names = self._resolve_full_context_anchors(
             "fctx",
             lambda name: not (exclude_pdfs and name.lower().endswith(".pdf")),
@@ -261,10 +454,11 @@ class PipeRequestFilesMethods:
             previous_marker_metadata,
             processed_messages,
             raw_messages,
+            include=include,
         )
 
         for file_id, anchor_msg_idx in anchors.items():
-            content = await self._get_file_text_from_file_id(file_id)
+            content = await self._get_file_text_from_file_id(file_id, user)
             if not content:
                 continue
             title = names.get(file_id) or file_id
@@ -293,6 +487,8 @@ class PipeRequestFilesMethods:
         previous_marker_metadata: List[str],
         processed_messages: List[Dict[str, Any]],
         raw_messages: Optional[List[Dict[str, Any]]] = None,
+        native_pdf_ids: Optional[set] = None,
+        user: Optional[dict] = None,
     ) -> tuple[Dict[int, List[Dict[str, Any]]], List[str]]:
         """
         Extract PDFs from __files__ that should be uploaded as native documents.
@@ -334,13 +530,14 @@ class PipeRequestFilesMethods:
             previous_marker_metadata,
             processed_messages,
             raw_messages,
+            include=None if native_pdf_ids is None else (lambda f: f.get("id") in native_pdf_ids),
         )
 
         for file_id, anchor_msg_idx in pdf_anchor.items():
             # Re-load base64 every turn (Anthropic native PDF blocks have no
             # file-id reuse; the bytes must be present for the cache prefix to
             # remain stable)
-            result = await self._get_pdf_base64_from_file_id(file_id)
+            result = await self._get_pdf_base64_from_file_id(file_id, user)
             if not result:
                 continue
             encoded_data, filename = result
@@ -423,140 +620,182 @@ class PipeRequestFilesMethods:
             logger.error(f"Failed to download file {file_id}: {e}")
             return f"⚠️ Failed to download file {file_id}"
 
+    @staticmethod
+    def _insert_file_blocks(
+        processed_messages: List[Dict[str, Any]], blocks_by_user_msg: Dict[int, List[Dict[str, Any]]]
+    ) -> None:
+        """Put each block list at the start of its user message, after any tool results (the API wants those first)."""
+        user_messages = [m for m in processed_messages if m["role"] == "user"]
+        for index, blocks in blocks_by_user_msg.items():
+            if index >= len(user_messages):
+                continue
+            msg = user_messages[index]
+            content = msg["content"]
+            if isinstance(content, str):
+                content = [{"type": "text", "text": content}]
+            at = 0
+            while at < len(content) and content[at].get("type") == "tool_result":
+                at += 1
+            msg["content"] = content[:at] + blocks + content[at:]
+
+    def _effective_api_key(self, user: Optional[dict]) -> str:
+        """The key this user's requests go out with: their own, else the admin's (may be encrypted)."""
+        own = getattr((user or {}).get("valves"), "ANTHROPIC_API_KEY", "") or ""
+        return own.strip() or self.valves.ANTHROPIC_API_KEY
+
+    def _api_key_scope(self, api_key: str) -> str:
+        """Short one-way fingerprint of key, endpoint and workspace.
+
+        Anthropic's files and containers exist only in the key's workspace.
+        """
+        import hashlib
+
+        parts = (
+            decrypt_valve_secret(api_key).strip(),
+            self.valves.ANTHROPIC_BASE_URL.strip().rstrip("/") or self._DEFAULT_API_BASE,
+            (self.valves.ANTHROPIC_WORKSPACE_ID or "").strip(),
+        )
+        return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:16]
+
     async def _process_files_api_data(
         self,
         __files__: Optional[List[Dict[str, Any]]],
         __event_emitter__: Callable[[Dict[str, Any]], Awaitable[None]],
         processed_messages: List[Dict[str, Any]],
-    ) -> tuple[Dict[int, List[Dict[str, Any]]], List[str]]:
-        """
-        Process files for Anthropic Files API using container_upload.
+        previous_marker_metadata: Optional[List[str]] = None,
+        raw_messages: Optional[List[Dict[str, Any]]] = None,
+        user: Optional[dict] = None,
+        container_since: Optional[int] = None,
+    ) -> tuple[Dict[int, List[Dict[str, Any]]], List[str], Dict[str, str]]:
+        """Upload the attached files to Anthropic's Files API for code execution.
 
-        Uploads files to Anthropic and caches the file_id in OpenWebUI file metadata.
-        Tracks which user message each file belongs to for correct positioning.
+        Every attached file counts, with or without Use Full Document; images
+        go through vision and knowledge collections stay with OpenWebUI. The
+        OpenWebUI file's metadata caches one Anthropic file id per key scope;
+        an ``anthropic_file_id`` of older versions does not say which key it
+        belongs to, so such a file is uploaded once more. A marker
+        pins each file to the message it was attached to, like the PDFs and
+        texts above.
 
-        Returns:
-            tuple: (
-                Dict mapping user_msg_number → list of container_upload blocks,
-                List of filenames that were processed (for RAG source removal)
-            )
+        A new container only mounts the uploads of the newest message (measured
+        2026-12-23), so a file the current container lacks is also put there.
+        That copy stays in its message on later turns, with a marker of its own:
+        taking it out again would rewrite the cached prefix and invalidate the
+        thinking signed behind it. Chats in which Claude never runs code gain
+        one small block per file and turn.
+
+        ``container_since``: how many messages the request had that created the
+        container this one reuses (the number in the first marker of that
+        container); None if there is no usable container.
+
+        Returns ``(anchor_msg_idx -> container_upload blocks, markers,
+        file_id -> filename)``. A file that is not in the last one was not
+        uploaded; the user has been told.
         """
         blocks_by_user_msg: Dict[int, List[Dict[str, Any]]] = {}
-        processed_filenames: List[str] = []
+        markers: List[str] = []
+        uploaded: Dict[str, str] = {}
         status = StatusEmitter(__event_emitter__)
 
-        async def emit_status(description: str, *, done: bool = False) -> None:
-            """Emit a status update via StatusEmitter."""
-            if done:
-                await status.complete(description)
-            else:
-                await status.activity(description)
+        api_key = self._effective_api_key(user)
+        scope = self._api_key_scope(api_key)
 
-        async def emit_notification(content: str, *, type: str = "warning") -> None:
-            """Emit a notification via StatusEmitter."""
-            await status.notification(content, type=type)
-
-        if not __files__:
-            return blocks_by_user_msg, processed_filenames
-        if not FILES_AVAILABLE:
-            await emit_status("Files API unavailable", done=True)
-            await emit_notification(
-                "Anthropic Files API mode was requested, but OpenWebUI Files/Storage support is unavailable in this runtime."
-            )
-            return blocks_by_user_msg, processed_filenames
+        async def failed(name: str, reason: str) -> None:
+            """Tell the user that a file did not reach Claude's container."""
+            # An HTTP library may quote a header it rejects.
+            reason = reason.replace(decrypt_valve_secret(api_key).strip() or "\0", "[API key]")
+            logger.error(f"Files API upload of {name} failed: {reason}")
+            await status.notification(f"{name} could not be uploaded to Anthropic: {reason[:200]}", type="warning")
 
         import io
 
-        # Count user messages to determine "current" position for new files
-        user_msg_count = sum(1 for m in processed_messages if m["role"] == "user")
-        current_user_msg_num = max(0, user_msg_count - 1)  # 0-based
-
-        client = self._build_anthropic_client(self.valves.ANTHROPIC_API_KEY)
-
-        for file in __files__:
-            # Skip non-file entries (RAG chunks, knowledge base refs, etc.)
+        records: Dict[str, Any] = {}
+        legacy_idx: Dict[str, int] = {}
+        for file in __files__ or []:
+            file_id = file.get("id")
+            # A plain upload may name its own collection, file-<id>.
             if (
                 file.get("type") != "file"
-                or file.get("context") != "full"
-                or file.get("collection_name")
+                or not file_id
                 or file.get("docs")
+                or file.get("collection_name") not in (None, "", f"file-{file_id}")
             ):
                 continue
-
-            file_id_owui = file.get("id")
-            file_name = file.get("name", "unknown")
-            if not file_id_owui:
+            record = await self._load_file(file_id, user)
+            meta = (record.meta if record else None) or {}
+            content_type = file.get("content_type") or meta.get("content_type") or ""
+            if content_type.startswith("image/"):
                 continue
+            records[file_id] = record
+            if isinstance(meta.get("anthropic_file_msg_idx"), int):
+                legacy_idx[file_id] = meta["anthropic_file_msg_idx"]
 
-            # Skip images — they use Vision (base64/URL), not Files API
-            content_type = file.get("content_type", "")
-            if not content_type:
-                # Fallback: check OpenWebUI file meta for content_type
-                file_record_check = await Files.get_file_by_id(file_id_owui)
-                if file_record_check and file_record_check.meta:
-                    content_type = file_record_check.meta.get("content_type", "")
-            if content_type and content_type.startswith("image/"):
-                logger.debug(f"Skipping image file for Files API: {file_id_owui} ({content_type})")
+        anchors, names = self._resolve_full_context_anchors(
+            "upload",
+            lambda name: True,
+            __files__,
+            previous_marker_metadata or [],
+            processed_messages,
+            raw_messages,
+            include=lambda f: f.get("id") in records,
+            legacy_idx=legacy_idx,
+        )
+        client = self._build_anthropic_client(api_key)
+
+        pinned: Dict[str, set] = {}
+        for entry in previous_marker_metadata or []:
+            parts = entry.split(":", 2)
+            if len(parts) == 3 and parts[1] == "upload" and parts[0].isdigit():
+                pinned.setdefault(unquote(parts[2]).partition(":")[0], set()).add(int(parts[0]))
+        written = self._written_user_messages(processed_messages)
+        newest = written[-1][0] if written else 0
+        # The container holds what the message it was created for, or a later one, brought along.
+        mounted_from = None
+        if container_since is not None:
+            mounted_from = max((index for index, position in written if position < container_since), default=0)
+
+        for file_id in sorted(anchors):
+            record = records[file_id] if file_id in records else await self._load_file(file_id, user)
+            name = names.get(file_id) or getattr(record, "filename", None) or file_id
+            if not record:
+                await failed(name, "the file no longer exists or you do not have access to it.")
                 continue
-
-            # Look up OpenWebUI file record for cached anthropic_file_id
-            file_record = await Files.get_file_by_id(file_id_owui)
-            if not file_record:
-                logger.warning(f"File not found in DB: {file_id_owui}")
-                continue
-
-            meta = file_record.meta or {}
-            anthropic_file_id = meta.get("anthropic_file_id")
-            msg_num = meta.get("anthropic_file_msg_idx")
-
-            if anthropic_file_id:
-                # Cached — reuse without re-uploading
-                if msg_num is None:
-                    msg_num = current_user_msg_num
-                logger.debug(f"♻️ Reusing cached file {file_id_owui} → {anthropic_file_id} (msg {msg_num})")
-            else:
-                # New file — upload to Anthropic
+            cached = (record.meta or {}).get("anthropic_file_ids")
+            cached = cached if isinstance(cached, dict) else {}
+            anthropic_file_id = cached.get(scope)
+            if not anthropic_file_id:
                 try:
-                    file_path = Storage.get_file(file_record.path)
+                    file_path = Storage.get_file(record.path)
                     if not file_path or not Path(file_path).is_file():
-                        logger.warning(f"File not on disk: {file_id_owui}")
+                        await failed(name, "the file is missing in Open WebUI's storage.")
                         continue
-
                     with open(file_path, "rb") as f:
                         file_content = f.read()
-
-                    await emit_status(f"☁️ Uploading {file_name}...")
-
-                    upload_result = await client.beta.files.upload(
-                        file=(file_name, io.BytesIO(file_content)),
-                    )
+                    await status.activity(f"☁️ Uploading {name}...")
+                    upload_result = await client.beta.files.upload(file=(name, io.BytesIO(file_content)))
                     anthropic_file_id = upload_result.id
-                    msg_num = current_user_msg_num
-
-                    # Cache in OpenWebUI file metadata
-                    await Files.update_file_metadata_by_id(file_id_owui, {
-                        "anthropic_file_id": anthropic_file_id,
-                        "anthropic_file_msg_idx": msg_num,
-                    })
-
-                    logger.info(f"☁️ Uploaded {file_id_owui} → {anthropic_file_id} (msg {msg_num})")
-
-                    await emit_status(f"☁️ Uploaded {file_name}", done=True)
+                    await Files.update_file_metadata_by_id(
+                        file_id, {"anthropic_file_ids": {**cached, scope: anthropic_file_id}}
+                    )
+                    logger.info(f"☁️ Uploaded {file_id} → {anthropic_file_id}")
+                    await status.complete(f"☁️ Uploaded {name}")
                 except Exception as e:
-                    logger.error(f"Failed to upload {file_id_owui}: {e}")
-                    await emit_notification(f"Failed to upload {file_name}: {str(e)[:100]}")
+                    await failed(name, str(e))
                     continue
 
-            # Group container_upload block by user message number
-            if msg_num not in blocks_by_user_msg:
-                blocks_by_user_msg[msg_num] = []
-            blocks_by_user_msg[msg_num].append({
-                "type": "container_upload",
-                "file_id": anthropic_file_id,
-            })
-            processed_filenames.append(file_name)
+            known = pinned.get(file_id, set())
+            places = known or {anchors[file_id]}
+            if mounted_from is None or max(places) < mounted_from:
+                places = places | {newest}
+            for msg_idx in sorted(places):
+                blocks_by_user_msg.setdefault(msg_idx, []).append(
+                    {"type": "container_upload", "file_id": anthropic_file_id}
+                )
+                if msg_idx not in known:
+                    markers.append(self._create_metadata_marker("upload", f"{file_id}:{name}", messagenum=msg_idx))
+            uploaded[file_id] = name
 
-        return blocks_by_user_msg, processed_filenames
+        return blocks_by_user_msg, markers, uploaded
 
     async def _validate_and_get_skills(
         self,
