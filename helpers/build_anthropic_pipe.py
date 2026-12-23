@@ -2,7 +2,7 @@
 
 OpenWebUI can upload only one pipe file.  The maintainable source lives under
 ``src/anthropic_pipe`` and this script injects the compiled sections into
-``anthropic_pipe.py`` at the repository root.
+``anthropic_pipe.full.py`` at the repository root.
 
 Run with ``--extract-payload`` once to bootstrap ``request_payload.py`` from the
 current monolith; subsequent runs keep the compiled single-file artifact in sync
@@ -17,8 +17,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PIPE_DIR = REPO_ROOT
-PIPE_FILE = PIPE_DIR / "anthropic_pipe.py"
-MIN_FILE = PIPE_DIR / "anthropic_pipe.min.py"
+PIPE_FILE = PIPE_DIR / "anthropic_pipe.full.py"  # with comments, for reading
+MIN_FILE = PIPE_DIR / "anthropic_pipe.py"  # small, what users install
 SRC_DIR = PIPE_DIR / "src" / "anthropic_pipe"
 TEMPLATE_SOURCE = SRC_DIR / "pipe_template.py"
 PAYLOAD_SOURCE = SRC_DIR / "request" / "payload.py"
@@ -388,7 +388,7 @@ def refresh_template() -> None:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--extract-payload", action="store_true", help="bootstrap request_payload.py from current monolith")
-    parser.add_argument("--refresh-template", action="store_true", help="copy current anthropic_pipe.py into src/anthropic_pipe/pipe_template.py")
+    parser.add_argument("--refresh-template", action="store_true", help="copy current anthropic_pipe.full.py into src/anthropic_pipe/pipe_template.py")
     args = parser.parse_args()
     if args.extract_payload:
         extract_payload()

@@ -80,7 +80,7 @@ The **Filter** box at the top right does not matter. OpenWebUI recognises the pi
 ![Function editor with the pipe code. Marker 1 is on the description field, marker 2 on Save & Create.](docs/images/04-save-function.png)
 
 > **Other ways to install**
-> - **Paste the code:** click **+** and replace the example code with the content of [`anthropic_pipe.py`](anthropic_pipe.py) or [`anthropic_pipe.min.py`](anthropic_pipe.min.py) (same pipe without comments, smaller). OpenWebUI suggests the ID `anthropic_api_integration`. Change it to `anthropic_pipe`, the ID that the import uses. Type a description and save.
+> - **Paste the code:** click **+** and replace the example code with the content of [`anthropic_pipe.py`](anthropic_pipe.py). OpenWebUI suggests the ID `anthropic_api_integration`. Change it to `anthropic_pipe`, the ID that the import uses. Type a description and save.
 > - **From openwebui.com:** open [anthropic_pipe](https://openwebui.com/f/podden/anthropic_pipe) and click **Get function**. This needs an openwebui.com account.
 >
 > The function ID becomes part of every model ID, so use `anthropic_pipe` whichever way you install. If you reinstall the pipe under another ID, OpenWebUI treats all models as new and their settings are gone. If your pipe already runs under another ID, keep that one. To update, open the installed function, replace the code and save.
@@ -465,6 +465,9 @@ _For OpenWebUI 0.14.3; 0.13 keeps working._
 - Audio and video attachments reach Claude as their stored transcript, or as a clear note if there is none.
 - The pipe waits about 1, 2 and 4 seconds between its own retries when Anthropic is overloaded or the connection fails. Before, they followed each other without a pause.
 - An unknown stop reason ends the answer and keeps its text. A retry after a broken stream keeps the text of earlier rounds.
+- Files Claude makes in code execution show as file cards and images on the answer, in addition to the link in the code block (#62, reported by @ryudwig).
+- A tool call without a result, or a result without its call (stopped or edited turn, history of another model), no longer blocks the chat with an error 400 (#57, reported by @bmc0923).
+- **Changed: `anthropic_pipe.py` is now the small build**, about 65 % smaller than before and the same pipe. The version with comments is [`anthropic_pipe.full.py`](anthropic_pipe.full.py); `anthropic_pipe.min.py` is gone.
 - `LEGACY_CHAT_MIGRATION` is skipped on OpenWebUI below 0.12.2, because older versions replace the whole chat when the pipe writes it back.
 
 ### `v0.11.7`
@@ -806,13 +809,13 @@ You only need Python 3.11+ to build — the build and minify scripts use the sta
 |------|------|
 | `src/anthropic_pipe/` | Maintainable sources — **edit here** |
 | `helpers/build_anthropic_pipe.py` | Compiles the sources into the single-file artifact |
-| `helpers/minify_pipe.py` | Strips comments/docstrings for a smaller upload artifact |
+| `helpers/minify_pipe.py` | Makes the small install file: no comments or annotations, short local names (needs [uv](https://docs.astral.sh/uv/)) |
 | `helpers/test_model_cache.py` | Self-check for model-list caching and invalidation (`python helpers/test_model_cache.py`) |
 | `helpers/test_valve_encryption.py` | Self-check for API key encryption at rest (`python helpers/test_valve_encryption.py`) |
 | `helpers/test_advisor_pairing.py` | Self-check for which advisor models each chat model accepts (`python helpers/test_advisor_pairing.py`) |
 | `helpers/test_fast_mode_header.py` | Self-check for when the fast mode header is sent (`python helpers/test_fast_mode_header.py`) |
-| `anthropic_pipe.py` | **Generated** single-file pipe (this is what you install) |
-| `anthropic_pipe.min.py` | **Generated** minified pipe (also committed, written by the same build) |
+| `anthropic_pipe.py` | **Generated** small single-file pipe (this is what you install) |
+| `anthropic_pipe.full.py` | **Generated** same pipe with comments and full names, for reading and debugging |
 | `anthropic_pipe_*_toggle.py`, `anthropic_manifold_companion_filter.py` | Standalone filters, edited directly |
 
 Inside `src/anthropic_pipe/`, `request/` holds everything that converges on the request payload, `response/` has one module per Anthropic `content_block` family plus rendering helpers, `shared/` holds model discovery and OpenWebUI task handling, and `pipe_template.py` carries the pipe frontmatter (title, version, requirements) and the class skeleton.
@@ -820,13 +823,13 @@ Inside `src/anthropic_pipe/`, `request/` holds everything that converges on the 
 ### Build
 
 ```bash
-# compiles src/ into anthropic_pipe.py and anthropic_pipe.min.py
+# compiles src/ into anthropic_pipe.full.py and the small anthropic_pipe.py
 python helpers/build_anthropic_pipe.py
 ```
 
-Both artifacts are committed and both are offered as an install source, so the build writes them together — the minified one can never lag behind. It is also compile-checked before it is written.
+The build writes both files together, so they never differ. The small file is still plain Python, not packed or encoded, so you can read what you install. Error traces from it show short local names; install `anthropic_pipe.full.py` under the same function ID if you need the full ones.
 
-Do **not** hand-edit the `# BEGIN/END GENERATED SECTION` blocks in `anthropic_pipe.py` — the next build overwrites them. If the artifact and the template ever drift apart, pull the artifact back in with `python helpers/build_anthropic_pipe.py --refresh-template`.
+Do **not** hand-edit the `# BEGIN/END GENERATED SECTION` blocks in `anthropic_pipe.full.py` — the next build overwrites them. If the artifact and the template ever drift apart, pull the artifact back in with `python helpers/build_anthropic_pipe.py --refresh-template`.
 
 Version bumps and changelog entries go into the module docstring of `src/anthropic_pipe/pipe_template.py`, then get mirrored into this README.
 

@@ -7,6 +7,7 @@ them close out a code block that ``server_tool.py`` opened, so they read the sam
 from __future__ import annotations
 
 import logging
+import os
 import time
 from typing import Any
 
@@ -23,22 +24,30 @@ def _suppressed_as_web_filtering(server_tool: Any) -> bool:
 
 
 async def _download_links_for(files_output: Any, ctx: Any) -> list[str]:
-    """Turn container file outputs into OpenWebUI download links."""
+    """Copy container file outputs to OpenWebUI: file cards on the message, links for the code block."""
     links: list[str] = []
+    cards: list[dict] = []
     for file_obj in files_output or []:
         file_id = (
             file_obj.get("file_id")
             if isinstance(file_obj, dict)
             else getattr(file_obj, "file_id", None)
         )
-        if file_id:
-            links.append(
-                await ctx.pipe._generate_file_download_link(
-                    file_id=file_id,
-                    api_key=ctx.api_key,
-                    user_id=ctx.user.get("id", "unknown"),
-                )
-            )
+        if not file_id:
+            continue
+        saved = await ctx.pipe._save_output_file(
+            file_id=file_id,
+            api_key=ctx.api_key,
+            user_id=ctx.user.get("id", "unknown"),
+        )
+        if saved is None:
+            links.append(f"⚠️ Failed to download file {file_id}")
+            continue
+        cards.append(saved)
+        base_url = os.environ.get("WEBUI_URL", "")
+        links.append(f"[📥 {saved['name']}]({base_url}/api/v1/files/{saved['id']}/content)")
+    if cards:
+        await ctx.emit_event({"type": "files", "data": {"files": cards}})
     return links
 
 

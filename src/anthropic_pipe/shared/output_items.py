@@ -634,6 +634,76 @@ def _tool_text(content: Any) -> str:
     return ""
 
 
+def _api_name(value: Any, fallback: str) -> str:
+    """A tool id or name in the characters the API allows; other providers use more ("functions.x:0")."""
+    return re.sub(r"[^a-zA-Z0-9_-]", "_", str(value or "")) or fallback
+
+
+def pair_tool_results(messages: list[dict]) -> list[dict]:
+    """Give every client tool call exactly one result and drop results without a call.
+
+    One unpaired id in the history makes the API reject every further message
+    of the chat. It happens when a turn was stopped or edited, when another
+    model answered it, or when OpenWebUI cut the history in between. Intact
+    histories come back unchanged, byte for byte (prompt cache).
+    """
+    out: list[dict] = []
+    seen: set[str] = set()
+    waiting: list[tuple[str, str]] = []  # (id in the history, id sent) of the last assistant turn
+
+    def answer_missing() -> list[dict]:
+        blocks = [{"type": "tool_result", "tool_use_id": sent, "is_error": True,
+                   "content": "No result: the tool call was interrupted."} for _, sent in waiting]
+        waiting.clear()
+        return blocks
+
+    for i, msg in enumerate(messages):
+        content = msg.get("content")
+        blocks = content if isinstance(content, list) else []
+        if msg.get("role") == "assistant":
+            if waiting:
+                out.append({"role": "user", "content": answer_missing()})
+            for block in blocks:
+                if block.get("type") != "tool_use":
+                    continue
+                old = block.get("id") or ""
+                base = new = _api_name(old, "call")
+                n = 1
+                while new in seen:
+                    n += 1
+                    new = f"{base}_{n}"
+                seen.add(new)
+                block["id"] = new
+                block["name"] = _api_name(block.get("name"), "unknown_tool")
+                waiting.append((old, new))
+        elif msg.get("role") == "user":
+            kept = []
+            for block in blocks:
+                if block.get("type") == "tool_result":
+                    match = next((w for w in waiting if w[0] == (block.get("tool_use_id") or "")), None)
+                    if match is None:
+                        logger.warning("Dropped a tool result without a call: %s", block.get("tool_use_id"))
+                        continue
+                    waiting.remove(match)
+                    block["tool_use_id"] = match[1]
+                kept.append(block)
+            more = i + 1 < len(messages) and any(
+                b.get("type") == "tool_result" for b in messages[i + 1].get("content") or [] if isinstance(b, dict))
+            if waiting and not (more and messages[i + 1].get("role") == "user"):
+                if isinstance(content, str):
+                    kept = [{"type": "text", "text": content}] if content.strip() else []
+                at = sum(b.get("type") == "tool_result" for b in kept)
+                msg = {**msg, "content": kept[:at] + answer_missing() + kept[at:]}
+            elif len(kept) != len(blocks):
+                if not kept:
+                    continue
+                msg = {**msg, "content": kept}
+        out.append(msg)
+    if waiting:
+        out.append({"role": "user", "content": answer_missing()})
+    return out
+
+
 def is_item_run_start(message: dict) -> bool:
     """An assistant message OpenWebUI rebuilt from output items with calls or thinking."""
     return message.get("role") == "assistant" and bool(message.get("tool_calls") or message.get("reasoning_details"))

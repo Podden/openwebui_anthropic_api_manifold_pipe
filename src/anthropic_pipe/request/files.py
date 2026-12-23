@@ -562,13 +562,13 @@ class PipeRequestFilesMethods:
 
         return blocks_by_user_msg, markers
 
-    async def _generate_file_download_link(
+    async def _save_output_file(
         self,
         file_id: str,
         api_key: str,
         user_id: str,
-    ) -> str:
-        """Download file from Anthropic Files API, save to OpenWebUI, return markdown link."""
+    ) -> Optional[Dict[str, Any]]:
+        """Copy a file Claude made from the Files API to OpenWebUI; its entry for a message's file list."""
         try:
             import hashlib
             import io
@@ -590,6 +590,11 @@ class PipeRequestFilesMethods:
             storage_filename = f"code_exec_{owui_file_id}_{filename}"
             _, file_path = Storage.upload_file(io.BytesIO(content), storage_filename, {})
 
+            mime = getattr(file_meta, "mime_type", None) or "application/octet-stream"
+            # OpenWebUI's preview shows the stored text of text files.
+            is_text = mime.startswith("text/") or mime == "application/json"
+            data = {"content": content.decode("utf-8", "replace").replace("\x00", "")} if is_text else {}
+
             # Create OpenWebUI file record
             file_hash = hashlib.sha256(content).hexdigest()
             await Files.insert_new_file(
@@ -600,9 +605,9 @@ class PipeRequestFilesMethods:
                         "hash": file_hash,
                         "filename": filename,
                         "path": file_path,
-                        "data": {},
+                        "data": data,
                         "meta": {
-                            "content_type": getattr(file_meta, "mime_type", "application/octet-stream"),
+                            "content_type": mime,
                             "size": len(content),
                             "source": "anthropic_code_execution",
                             "anthropic_file_id": file_id,
@@ -611,14 +616,19 @@ class PipeRequestFilesMethods:
                 })(),
             )
 
-            # Return markdown download link
-            base_url = os.environ.get("WEBUI_URL", "")
-            download_url = f"{base_url}/api/v1/files/{owui_file_id}/content"
-            return f"[📥 {filename}]({download_url})"
+            is_image = mime.startswith("image/")
+            return {
+                "type": "image" if is_image else "file",
+                "id": owui_file_id,
+                "url": f"/api/v1/files/{owui_file_id}/content" if is_image else owui_file_id,
+                "name": filename,
+                "size": len(content),
+                "content_type": mime,
+            }
 
         except Exception as e:
             logger.error(f"Failed to download file {file_id}: {e}")
-            return f"⚠️ Failed to download file {file_id}"
+            return None
 
     @staticmethod
     def _insert_file_blocks(

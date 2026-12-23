@@ -172,7 +172,7 @@ class PipeRequestMessagesMethods:
                 f"Compaction trim: dropped {dropped} messages before compaction boundary"
             )
 
-        return system_messages, processed_messages, previous_marker_metadata
+        return system_messages, pair_tool_results(processed_messages), previous_marker_metadata
 
     def _clean_item_run_text(self, message: dict) -> list[str]:
         """Strip what only the end of a turn adds to its text: diagnostics block, metadata marker.

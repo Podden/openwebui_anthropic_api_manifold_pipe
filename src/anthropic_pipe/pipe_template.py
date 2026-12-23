@@ -58,6 +58,8 @@ v0.12.0 (OpenWebUI 0.14.3; 0.13 keeps working)
 - Audio and video attachments reach Claude as their stored transcript, or as a clear note if there is none.
 - The pipe waits about 1, 2 and 4 seconds between its own retries when Anthropic is overloaded or the connection fails; before, they followed each other without a pause.
 - An unknown stop reason ends the answer and keeps its text. A retry after a broken stream keeps the text of earlier rounds.
+- Files Claude makes in code execution show as file cards and images on the answer, in addition to the link in the code block (#62, reported by @ryudwig).
+- A tool call without a result, or a result without its call (stopped or edited turn, history of another model), no longer blocks the chat with a 400 (#57, reported by @bmc0923).
 - LEGACY_CHAT_MIGRATION is skipped on OpenWebUI below 0.12.2: version 0.11.0 replaces the whole chat when the pipe writes it back.
 
 v0.11.7
